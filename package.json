@@ -1,0 +1,27 @@
+{
+  "name": "@helix/grow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Helix Grow CLI. Phase 0: login, project binding, and doctor. Umami instrumentation comes later.",
+  "type": "module",
+  "bin": {
+    "grow": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test",
+    "grow": "node dist/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "typescript": "^5.8.3"
+  }
+}

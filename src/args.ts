@@ -1,0 +1,169 @@
+export type GlobalFlags = {
+  json: boolean;
+  yes: boolean;
+  help: boolean;
+  version: boolean;
+  apiUrl?: string;
+  installDir?: string;
+};
+
+export type Parsed =
+  | { kind: "help"; flags: GlobalFlags }
+  | { kind: "version"; flags: GlobalFlags }
+  | { kind: "login"; token?: string; flags: GlobalFlags }
+  | { kind: "logout"; flags: GlobalFlags }
+  | { kind: "whoami"; flags: GlobalFlags }
+  | { kind: "project-list"; flags: GlobalFlags }
+  | { kind: "project-use"; id: string; flags: GlobalFlags }
+  | { kind: "doctor"; flags: GlobalFlags }
+  | { kind: "init"; flags: GlobalFlags }
+  | { kind: "plan"; flags: GlobalFlags }
+  | { kind: "status"; flags: GlobalFlags }
+  | { kind: "exp-list"; flags: GlobalFlags }
+  | { kind: "exp-show"; id: string; flags: GlobalFlags }
+  | { kind: "exp-select"; id: string; flags: GlobalFlags }
+  | { kind: "exp-implement"; id?: string; flags: GlobalFlags }
+  | { kind: "error"; message: string };
+
+const EMPTY_FLAGS: GlobalFlags = {
+  json: false,
+  yes: false,
+  help: false,
+  version: false,
+};
+
+function takeValue(argv: string[], index: number, name: string): string {
+  const next = argv[index + 1];
+  if (!next || next.startsWith("-")) {
+    throw new Error(`Missing value for ${name}`);
+  }
+  return next;
+}
+
+export function parseArgs(argv: string[]): Parsed {
+  const flags: GlobalFlags = { ...EMPTY_FLAGS };
+  const positionals: string[] = [];
+  let token: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === "--json") {
+      flags.json = true;
+      continue;
+    }
+    if (arg === "--yes" || arg === "-y") {
+      flags.yes = true;
+      continue;
+    }
+    if (arg === "--help" || arg === "-h") {
+      flags.help = true;
+      continue;
+    }
+    if (arg === "--version" || arg === "-v") {
+      flags.version = true;
+      continue;
+    }
+    if (arg === "--api-url") {
+      flags.apiUrl = takeValue(argv, i, "--api-url");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--api-url=")) {
+      flags.apiUrl = arg.slice("--api-url=".length);
+      continue;
+    }
+    if (arg === "--install-dir") {
+      flags.installDir = takeValue(argv, i, "--install-dir");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--install-dir=")) {
+      flags.installDir = arg.slice("--install-dir=".length);
+      continue;
+    }
+    if (arg === "--token") {
+      token = takeValue(argv, i, "--token");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--token=")) {
+      token = arg.slice("--token=".length);
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return { kind: "error", message: `Unknown flag ${arg}` };
+    }
+    positionals.push(arg);
+  }
+
+  if (flags.help) {
+    return { kind: "help", flags };
+  }
+  if (positionals.length === 0) {
+    return flags.version ? { kind: "version", flags } : { kind: "help", flags };
+  }
+  if (token && positionals[0] !== "login") {
+    return { kind: "error", message: "--token is only valid with grow login" };
+  }
+
+  const [cmd, sub, extra, overflow] = positionals;
+  if (overflow) {
+    return { kind: "error", message: `Unexpected argument ${overflow}` };
+  }
+
+  switch (cmd) {
+    case "help":
+      return { kind: "help", flags };
+    case "version":
+      return { kind: "version", flags };
+    case "login":
+      if (sub) return { kind: "error", message: "grow login takes no positional arguments" };
+      return { kind: "login", token, flags };
+    case "logout":
+      if (sub) return { kind: "error", message: "grow logout takes no positional arguments" };
+      return { kind: "logout", flags };
+    case "whoami":
+      if (sub) return { kind: "error", message: "grow whoami takes no positional arguments" };
+      return { kind: "whoami", flags };
+    case "doctor":
+      if (sub) return { kind: "error", message: "grow doctor takes no positional arguments" };
+      return { kind: "doctor", flags };
+    case "init":
+      if (sub) return { kind: "error", message: "grow init takes no positional arguments" };
+      return { kind: "init", flags };
+    case "plan":
+      if (sub) return { kind: "error", message: "grow plan takes no positional arguments" };
+      return { kind: "plan", flags };
+    case "status":
+      if (sub) return { kind: "error", message: "grow status takes no positional arguments" };
+      return { kind: "status", flags };
+    case "implement":
+      if (extra) return { kind: "error", message: "grow implement takes at most one id" };
+      return { kind: "exp-implement", id: sub, flags };
+    case "experiments":
+      if (sub) return { kind: "error", message: "Use grow exp show <id> to open one experiment" };
+      return { kind: "exp-list", flags };
+    case "project":
+      if (sub === "list" && !extra) return { kind: "project-list", flags };
+      if (sub === "use" && extra && !overflow) return { kind: "project-use", id: extra, flags };
+      return {
+        kind: "error",
+        message: "Usage: grow project list | grow project use <id>",
+      };
+    case "exp":
+      if (sub === "list" && !extra) return { kind: "exp-list", flags };
+      if (sub === "show" && extra) return { kind: "exp-show", id: extra, flags };
+      if (sub === "select" && extra) return { kind: "exp-select", id: extra, flags };
+      if (sub === "implement") return { kind: "exp-implement", id: extra, flags };
+      return {
+        kind: "error",
+        message: "Usage: grow exp list | show <id> | select <id> | implement [id]",
+      };
+    default:
+      return { kind: "error", message: `Unknown command ${cmd}` };
+  }
+}

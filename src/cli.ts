@@ -1,0 +1,372 @@
+import readline from "node:readline/promises";
+import { stdin as input, stdout as output } from "node:process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+import { parseArgs, type GlobalFlags } from "./args.js";
+import { createClient } from "./client.js";
+import {
+  configPath,
+  readConfig,
+  resolveApiUrl,
+  writeConfig,
+  type GrowConfig,
+} from "./config.js";
+import { HELP, VERSION } from "./help.js";
+import { emit, type IO, consoleIO } from "./output.js";
+import { phaseNotice } from "./phase.js";
+import { findProject, type WhoAmI } from "./session.js";
+
+const execFileAsync = promisify(execFile);
+
+export type RunOptions = {
+  io?: IO;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  configFile?: string;
+  lookupBin?: (name: string) => Promise<string | null>;
+  prompt?: (question: string) => Promise<string>;
+};
+
+export async function run(argv: string[], options: RunOptions = {}): Promise<number> {
+  const io = options.io ?? consoleIO();
+  const env = options.env ?? process.env;
+  let parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    io.stderr(`${message}\n`);
+    return 1;
+  }
+
+  if (parsed.kind === "error") {
+    io.stderr(`${parsed.message}\n`);
+    return 1;
+  }
+  if (parsed.kind === "help") {
+    io.stdout(HELP.endsWith("\n") ? HELP : `${HELP}\n`);
+    return 0;
+  }
+  if (parsed.kind === "version") {
+    emit(io, parsed.flags.json, { version: VERSION }, VERSION);
+    return 0;
+  }
+
+  const file = options.configFile ?? configPath(env);
+  const config = readConfig(file);
+  const apiUrl = resolveApiUrl(parsed.flags.apiUrl, env, config);
+  const client = createClient({
+    apiUrl,
+    accessToken: config.accessToken,
+    fetchImpl: options.fetchImpl,
+  });
+
+  try {
+    switch (parsed.kind) {
+      case "login":
+        return await login(parsed.token, { io, env, apiUrl, file, config, flags: parsed.flags, options });
+      case "logout":
+        return logout(io, parsed.flags, file, config, apiUrl);
+      case "whoami":
+        return await whoami(io, parsed.flags, client, config);
+      case "project-list":
+        return await projectList(io, parsed.flags, client);
+      case "project-use":
+        return await projectUse(io, parsed.flags, client, file, config, apiUrl, parsed.id);
+      case "doctor":
+        return await doctor(io, parsed.flags, client, config, options.lookupBin ?? whichBin);
+      case "init":
+        return later(io, parsed.flags, "init");
+      case "plan":
+        return later(io, parsed.flags, "plan");
+      case "status":
+        return later(io, parsed.flags, "status");
+      case "exp-list":
+      case "exp-show":
+      case "exp-select":
+      case "exp-implement":
+        return later(io, parsed.flags, "experiments");
+      default:
+        return 1;
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const flags = "flags" in parsed ? parsed.flags : undefined;
+    if (flags?.json) {
+      emit(io, true, { ok: false, error: message }, message);
+    } else {
+      io.stderr(`${message}\n`);
+    }
+    return 1;
+  }
+}
+
+async function login(
+  tokenArg: string | undefined,
+  ctx: {
+    io: IO;
+    env: NodeJS.ProcessEnv;
+    apiUrl: string;
+    file: string;
+    config: GrowConfig;
+    flags: GlobalFlags;
+    options: RunOptions;
+  },
+): Promise<number> {
+  const token = await resolveToken(tokenArg, ctx);
+  if (!token) {
+    ctx.io.stderr("Missing access token. Pass --token or paste the dashboard access_token cookie.\n");
+    return 1;
+  }
+  const client = createClient({
+    apiUrl: ctx.apiUrl,
+    accessToken: token,
+    fetchImpl: ctx.options.fetchImpl,
+  });
+  const me = await client.whoami();
+  writeConfig(ctx.file, {
+    ...ctx.config,
+    apiUrl: ctx.apiUrl,
+    accessToken: token,
+  });
+  const payload = {
+    ok: true,
+    apiUrl: ctx.apiUrl,
+    user: publicUser(me),
+    config: ctx.file,
+  };
+  const text = [
+    `Logged in as ${me.user.email}`,
+    `API ${ctx.apiUrl}`,
+    "Next: grow project list",
+  ].join("\n");
+  emit(ctx.io, ctx.flags.json, payload, text);
+  return 0;
+}
+
+async function resolveToken(
+  tokenArg: string | undefined,
+  ctx: { io: IO; env: NodeJS.ProcessEnv; options: RunOptions },
+): Promise<string> {
+  const direct = tokenArg?.trim() || ctx.env.HELIX_ACCESS_TOKEN?.trim();
+  if (direct) return direct;
+  if (!input.isTTY && !ctx.options.prompt) return "";
+  if (ctx.options.prompt) return (await ctx.options.prompt("Paste Helix access_token: ")).trim();
+  const rl = readline.createInterface({ input, output });
+  try {
+    const value = await rl.question("Paste Helix access_token (input is visible): ");
+    return value.trim();
+  } finally {
+    rl.close();
+  }
+}
+
+function logout(
+  io: IO,
+  flags: GlobalFlags,
+  file: string,
+  config: GrowConfig,
+  apiUrl: string,
+): number {
+  writeConfig(file, {
+    apiUrl,
+    projectId: config.projectId,
+    orgId: config.orgId,
+  });
+  emit(io, flags.json, { ok: true, apiUrl }, "Logged out. Project selection was kept.");
+  return 0;
+}
+
+async function whoami(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+): Promise<number> {
+  const me = await client.whoami();
+  const payload = {
+    apiUrl: client.apiUrl,
+    user: publicUser(me),
+    projectId: config.projectId ?? null,
+    orgId: config.orgId ?? null,
+  };
+  const lines = [
+    me.user.email,
+    me.user.displayName ? `Name ${me.user.displayName}` : null,
+    `API ${client.apiUrl}`,
+    config.projectId ? `Project ${config.projectId}` : "Project not selected",
+  ].filter((line): line is string => Boolean(line));
+  emit(io, flags.json, payload, lines.join("\n"));
+  return 0;
+}
+
+async function projectList(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+): Promise<number> {
+  const me = await client.whoami();
+  const lines: string[] = [];
+  if (me.organizations.length === 0) lines.push("No organizations.");
+  for (const org of me.organizations) {
+    lines.push(`${org.name}  ${org.id}`);
+    if (org.projects.length === 0) {
+      lines.push("  (no projects)");
+      continue;
+    }
+    for (const project of org.projects) {
+      const status = project.status ? `  ${project.status}` : "";
+      lines.push(`  ${project.name}  ${project.id}${status}`);
+    }
+  }
+  emit(io, flags.json, { organizations: me.organizations }, lines.join("\n"));
+  return 0;
+}
+
+async function projectUse(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  file: string,
+  config: GrowConfig,
+  apiUrl: string,
+  projectId: string,
+): Promise<number> {
+  const me = await client.whoami();
+  const match = findProject(me, projectId);
+  if (!match) {
+    throw new Error(`Project ${projectId} is not in your Helix account. Run grow project list.`);
+  }
+  writeConfig(file, {
+    ...config,
+    apiUrl,
+    projectId: match.project.id,
+    orgId: match.org.id,
+  });
+  const payload = {
+    ok: true,
+    project: match.project,
+    organization: { id: match.org.id, name: match.org.name },
+  };
+  emit(
+    io,
+    flags.json,
+    payload,
+    `Using ${match.project.name} (${match.project.id}) in ${match.org.name}`,
+  );
+  return 0;
+}
+
+type CheckState = "ok" | "missing" | "fail" | "later" | "warn";
+
+type Check = {
+  name: string;
+  state: CheckState;
+  detail: string;
+};
+
+async function doctor(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+  lookupBin: (name: string) => Promise<string | null>,
+): Promise<number> {
+  const checks: Check[] = [];
+  let me: WhoAmI | null = null;
+
+  try {
+    const health = await client.health();
+    checks.push({ name: "Helix API", state: "ok", detail: `${client.apiUrl} (${health.status})` });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    checks.push({ name: "Helix API", state: "fail", detail });
+  }
+
+  if (!config.accessToken) {
+    checks.push({ name: "Session", state: "missing", detail: "Run grow login" });
+  } else if (checks[0]?.state === "ok") {
+    try {
+      me = await client.whoami();
+      checks.push({ name: "Session", state: "ok", detail: me.user.email });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      checks.push({ name: "Session", state: "fail", detail });
+    }
+  } else {
+    checks.push({ name: "Session", state: "warn", detail: "Skipped until the API is reachable" });
+  }
+
+  if (!config.projectId) {
+    checks.push({ name: "Project", state: "missing", detail: "Run grow project use <id>" });
+  } else if (me) {
+    const match = findProject(me, config.projectId);
+    checks.push(
+      match
+        ? { name: "Project", state: "ok", detail: `${match.project.name} (${match.project.id})` }
+        : {
+            name: "Project",
+            state: "fail",
+            detail: `${config.projectId} is not in this account`,
+          },
+    );
+  } else {
+    checks.push({ name: "Project", state: "warn", detail: config.projectId });
+  }
+
+  checks.push({
+    name: "Umami website",
+    state: "later",
+    detail: "Provisioned on grow init (Phase 1)",
+  });
+  checks.push({
+    name: "LiteLLM",
+    state: "later",
+    detail: "Minted per Grow run once the engine gateway exists",
+  });
+
+  const opencode = await lookupBin("opencode");
+  checks.push(
+    opencode
+      ? { name: "OpenCode", state: "ok", detail: opencode }
+      : { name: "OpenCode", state: "warn", detail: "opencode is not on PATH" },
+  );
+
+  const required = checks.filter((check) => check.state === "fail" || check.state === "missing");
+  const payload = { ok: required.length === 0, checks };
+  const text = checks
+    .map((check) => `${check.name.padEnd(16)} ${check.state.padEnd(8)} ${check.detail}`)
+    .join("\n");
+  emit(io, flags.json, payload, text);
+  return required.length === 0 ? 0 : 1;
+}
+
+function later(io: IO, flags: GlobalFlags, kind: "init" | "plan" | "status" | "experiments"): number {
+  const notice = phaseNotice(kind);
+  emit(
+    io,
+    flags.json,
+    { ok: false, command: notice.command, phase: notice.phase, message: notice.message },
+    notice.message,
+  );
+  return notice.exitCode;
+}
+
+function publicUser(me: WhoAmI): { id: string; email: string; displayName: string | null } {
+  return {
+    id: me.user.id,
+    email: me.user.email,
+    displayName: me.user.displayName,
+  };
+}
+
+async function whichBin(name: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("which", [name]);
+    const found = stdout.trim().split("\n")[0];
+    return found || null;
+  } catch {
+    return null;
+  }
+}
