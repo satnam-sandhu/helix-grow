@@ -1,9 +1,8 @@
-import readline from "node:readline/promises";
-import { stdin as input, stdout as output } from "node:process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { parseArgs, type GlobalFlags } from "./args.js";
+import { browserLogin, refreshAccessToken } from "./browser-login.js";
 import { createClient } from "./client.js";
 import {
   configPath,
@@ -25,7 +24,7 @@ export type RunOptions = {
   fetchImpl?: typeof fetch;
   configFile?: string;
   lookupBin?: (name: string) => Promise<string | null>;
-  prompt?: (question: string) => Promise<string>;
+  openBrowser?: (url: string) => Promise<void>;
 };
 
 export async function run(argv: string[], options: RunOptions = {}): Promise<number> {
@@ -54,11 +53,20 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
   }
 
   const file = options.configFile ?? configPath(env);
-  const config = readConfig(file);
+  let config = readConfig(file);
   const apiUrl = resolveApiUrl(parsed.flags.apiUrl, env, config);
+  if (
+    parsed.kind === "whoami" ||
+    parsed.kind === "project-list" ||
+    parsed.kind === "project-use" ||
+    parsed.kind === "doctor"
+  ) {
+    config = await refreshSession(config, file, apiUrl, options.fetchImpl);
+  }
   const client = createClient({
     apiUrl,
     accessToken: config.accessToken,
+    auth: config.tokenType === "bearer" ? "bearer" : "cookie",
     fetchImpl: options.fetchImpl,
   });
 
@@ -114,21 +122,60 @@ async function login(
     options: RunOptions;
   },
 ): Promise<number> {
-  const token = await resolveToken(tokenArg, ctx);
-  if (!token) {
-    ctx.io.stderr("Missing access token. Pass --token or paste the dashboard access_token cookie.\n");
-    return 1;
-  }
+  const pasted = tokenArg?.trim() || ctx.env.HELIX_ACCESS_TOKEN?.trim();
+  if (pasted) return finishLogin(ctx, { accessToken: pasted, auth: "cookie" });
+
+  ctx.io.stderr("Opening your browser to sign in to Helix.\nSign in, then approve Helix Grow.\n");
+  const session = await browserLogin({
+    apiUrl: ctx.apiUrl,
+    fetchImpl: ctx.options.fetchImpl,
+    openBrowser: ctx.options.openBrowser,
+    onUrl: (url) => {
+      ctx.io.stderr(`If the browser does not open, visit:\n${url}\n`);
+    },
+  });
+  return finishLogin(ctx, {
+    accessToken: session.accessToken,
+    auth: "bearer",
+    refreshToken: session.refreshToken,
+    expiresAt: session.expiresAt,
+    clientId: session.clientId,
+  });
+}
+
+async function finishLogin(
+  ctx: {
+    io: IO;
+    apiUrl: string;
+    file: string;
+    config: GrowConfig;
+    flags: GlobalFlags;
+    options: RunOptions;
+  },
+  session: {
+    accessToken: string;
+    auth: "bearer" | "cookie";
+    refreshToken?: string;
+    expiresAt?: number;
+    clientId?: string;
+  },
+): Promise<number> {
   const client = createClient({
     apiUrl: ctx.apiUrl,
-    accessToken: token,
+    accessToken: session.accessToken,
+    auth: session.auth,
     fetchImpl: ctx.options.fetchImpl,
   });
   const me = await client.whoami();
   writeConfig(ctx.file, {
-    ...ctx.config,
     apiUrl: ctx.apiUrl,
-    accessToken: token,
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    expiresAt: session.expiresAt,
+    clientId: session.clientId ?? ctx.config.clientId,
+    tokenType: session.auth,
+    projectId: ctx.config.projectId,
+    orgId: ctx.config.orgId,
   });
   const payload = {
     ok: true,
@@ -145,21 +192,32 @@ async function login(
   return 0;
 }
 
-async function resolveToken(
-  tokenArg: string | undefined,
-  ctx: { io: IO; env: NodeJS.ProcessEnv; options: RunOptions },
-): Promise<string> {
-  const direct = tokenArg?.trim() || ctx.env.HELIX_ACCESS_TOKEN?.trim();
-  if (direct) return direct;
-  if (!input.isTTY && !ctx.options.prompt) return "";
-  if (ctx.options.prompt) return (await ctx.options.prompt("Paste Helix access_token: ")).trim();
-  const rl = readline.createInterface({ input, output });
-  try {
-    const value = await rl.question("Paste Helix access_token (input is visible): ");
-    return value.trim();
-  } finally {
-    rl.close();
-  }
+async function refreshSession(
+  config: GrowConfig,
+  file: string,
+  apiUrl: string,
+  fetchImpl: typeof fetch | undefined,
+): Promise<GrowConfig> {
+  if (config.tokenType !== "bearer" || !config.refreshToken || !config.clientId) return config;
+  const now = Math.floor(Date.now() / 1000);
+  if (config.accessToken && config.expiresAt && config.expiresAt > now + 60) return config;
+  const next = await refreshAccessToken({
+    apiUrl,
+    clientId: config.clientId,
+    refreshToken: config.refreshToken,
+    fetchImpl,
+  });
+  const updated: GrowConfig = {
+    ...config,
+    apiUrl,
+    accessToken: next.accessToken,
+    refreshToken: next.refreshToken,
+    expiresAt: next.expiresAt,
+    clientId: next.clientId,
+    tokenType: "bearer",
+  };
+  writeConfig(file, updated);
+  return updated;
 }
 
 function logout(
@@ -171,6 +229,7 @@ function logout(
 ): number {
   writeConfig(file, {
     apiUrl,
+    clientId: config.clientId,
     projectId: config.projectId,
     orgId: config.orgId,
   });

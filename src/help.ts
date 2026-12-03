@@ -6,7 +6,8 @@ Authenticate to the same Helix account as the dashboard, bind a project, and che
 Customer analytics for later phases is Umami on Helix's domain. This CLI does not install PostHog.
 
 Auth
-  grow login [--token <access_token>] [--api-url <url>]
+  grow login [--api-url <url>]     Open a browser, sign in, and return here
+  grow login --token <cookie>      Script fallback: dashboard access_token cookie
   grow logout
   grow whoami
 
@@ -34,6 +35,6 @@ Flags
   --help            Show this help
   --version         Print ${VERSION}
 
-Login uses the dashboard access_token cookie. Product APIs still authenticate with that cookie;
-a dedicated Grow bearer is an engine gap. The token is stored in ~/.helix/grow.json (mode 600).
+grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
+The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.
 `;

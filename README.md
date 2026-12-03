@@ -11,12 +11,12 @@ Design notes live in the Helix repo at `docs/GROW_CLI_SOLUTION_PROPOSAL.md`.
 ```bash
 npm install
 npm test
-node dist/index.js login --token "$HELIX_ACCESS_TOKEN" --api-url http://localhost:8000
+node dist/index.js login --api-url http://localhost:8000
 node dist/index.js project list
 node dist/index.js project use <project-id>
 node dist/index.js doctor
 ```
 
-`grow login` stores the dashboard `access_token` cookie in `~/.helix/grow.json` (mode 600) and sends it back as a cookie. Product routes still authenticate that way. A dedicated Grow bearer is an engine gap, not something this CLI invents.
+`grow login` opens a browser to the Helix engine. Sign in with Google or GitHub, approve Helix Grow, and the terminal continues when the browser redirects to `127.0.0.1`. The session is stored in `~/.helix/grow.json` (mode 600). `--token` remains a script fallback that stores the dashboard `access_token` cookie.
 
 `grow init`, `grow plan`, `grow status`, and `grow exp` exit 2 until those phases exist.

@@ -19,6 +19,7 @@ export type HelixClient = {
 export function createClient(options: {
   apiUrl: string;
   accessToken?: string;
+  auth?: "bearer" | "cookie";
   fetchImpl?: typeof fetch;
 }): HelixClient {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -30,7 +31,11 @@ export function createClient(options: {
       if (!options.accessToken) {
         throw new ApiError(401, "Not logged in. Run grow login.");
       }
-      headers.set("Cookie", `access_token=${options.accessToken}`);
+      if (options.auth === "bearer") {
+        headers.set("Authorization", `Bearer ${options.accessToken}`);
+      } else {
+        headers.set("Cookie", `access_token=${options.accessToken}`);
+      }
     }
     let response: Response;
     try {

@@ -4,9 +4,15 @@ import path from "node:path";
 
 export const DEFAULT_API_URL = "http://localhost:8000";
 
+export type TokenType = "bearer" | "cookie";
+
 export type GrowConfig = {
   apiUrl: string;
   accessToken?: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  clientId?: string;
+  tokenType?: TokenType;
   projectId?: string;
   orgId?: string;
 };
@@ -37,6 +43,10 @@ export function readConfig(file: string): GrowConfig {
   return {
     apiUrl,
     accessToken: stringField(body.accessToken),
+    refreshToken: stringField(body.refreshToken),
+    expiresAt: numberField(body.expiresAt),
+    clientId: stringField(body.clientId),
+    tokenType: body.tokenType === "bearer" || body.tokenType === "cookie" ? body.tokenType : undefined,
     projectId: stringField(body.projectId),
     orgId: stringField(body.orgId),
   };
@@ -49,6 +59,10 @@ export function writeConfig(file: string, config: GrowConfig): void {
     apiUrl: config.apiUrl.replace(/\/$/, ""),
   };
   if (config.accessToken) body.accessToken = config.accessToken;
+  if (config.refreshToken) body.refreshToken = config.refreshToken;
+  if (typeof config.expiresAt === "number") body.expiresAt = config.expiresAt;
+  if (config.clientId) body.clientId = config.clientId;
+  if (config.tokenType) body.tokenType = config.tokenType;
   if (config.projectId) body.projectId = config.projectId;
   if (config.orgId) body.orgId = config.orgId;
   fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
@@ -71,4 +85,8 @@ function stringField(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function numberField(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
