@@ -7,20 +7,20 @@ export type PhaseNotice = {
 
 const INIT = [
   "grow init is Phase 1, and it is not built yet.",
-  "When it ships, it provisions a Helix Umami website for the active project if one does not exist, then OpenCode installs the Umami SDK so the app sends events to Helix's Umami host.",
+  "When it ships, it asks the engine for a Helix Cauldron stream and tracking key for the active project if one does not exist, then OpenCode installs the Cauldron SDK so the app sends events to Cauldron ingest.",
   "It does not install PostHog. GrowthBook is later, after experiments.",
   "Phase 0 is ready now: grow login, grow project use, grow doctor.",
 ].join("\n");
 
 const EXPERIMENTS = [
   "Experiment commands are Phase 2, and they are not built yet.",
-  "grow exp implement waits until Helix can read Umami metrics for the instrumented project.",
-  "The implement path ships Umami events. GrowthBook is not part of Phase 2.",
+  "grow exp implement waits until the engine can read Cauldron metrics for the instrumented project.",
+  "The implement path ships Cauldron events. GrowthBook is not part of Phase 2.",
 ].join("\n");
 
 const PLAN = [
   "grow plan is not built yet.",
-  "It will show the Umami SDK and starter-event plan for approval before OpenCode edits the repo.",
+  "It will show the Cauldron SDK and starter-event plan for approval before OpenCode edits the repo.",
 ].join("\n");
 
 const STATUS = [

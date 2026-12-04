@@ -2,7 +2,7 @@
 
 Helix Grow CLI. Phase 0 talks to the Helix engine as the same user as the dashboard: log in, pick a project, and run `grow doctor`.
 
-Customer product analytics for later phases is **Umami on Helix's domain**. This package does not install PostHog. `grow init` (Umami SDK pull request) is Phase 1. Experiment implement is Phase 2 and waits until Helix can read Umami metrics. GrowthBook is later.
+Customer product analytics for later phases is **Helix Cauldron**. This package does not install PostHog. `grow init` (Cauldron SDK pull request) is Phase 1. Experiment implement is Phase 2 and waits until the engine can read Cauldron metrics. GrowthBook is later.
 
 Design notes live in the Helix repo at `docs/GROW_CLI_SOLUTION_PROPOSAL.md`.
 

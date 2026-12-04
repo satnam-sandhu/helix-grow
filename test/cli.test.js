@@ -28,7 +28,8 @@ test("init is a phase gate", async () => {
   const code = await run(["init"], { io: io.io });
   assert.equal(code, 2);
   assert.match(io.out.join(""), /Phase 1/);
-  assert.match(io.out.join(""), /Umami/);
+  assert.match(io.out.join(""), /Cauldron/);
+  assert.doesNotMatch(io.out.join(""), /Umami/);
   assert.doesNotMatch(io.out.join(""), /PostHog SDK/);
 });
 
@@ -106,7 +107,7 @@ test("doctor reports a missing session without calling whoami", async () => {
   const body = JSON.parse(io.out.join(""));
   assert.equal(body.ok, false);
   assert.ok(body.checks.some((check) => check.name === "Session" && check.state === "missing"));
-  assert.ok(body.checks.some((check) => check.name === "Umami website" && check.state === "later"));
+  assert.ok(body.checks.some((check) => check.name === "Cauldron stream" && check.state === "later"));
   assert.deepEqual(calls, ["http://engine.test/health"]);
   fs.rmSync(file, { force: true });
 });

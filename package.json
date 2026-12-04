@@ -2,7 +2,7 @@
   "name": "@helix/grow",
   "version": "0.1.0",
   "private": true,
-  "description": "Helix Grow CLI. Phase 0: login, project binding, and doctor. Umami instrumentation comes later.",
+  "description": "Helix Grow CLI. Phase 0: login, project binding, and doctor. Cauldron instrumentation comes later.",
   "type": "module",
   "bin": {
     "grow": "./dist/index.js"

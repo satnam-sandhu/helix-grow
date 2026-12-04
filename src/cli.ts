@@ -375,9 +375,9 @@ async function doctor(
   }
 
   checks.push({
-    name: "Umami website",
+    name: "Cauldron stream",
     state: "later",
-    detail: "Provisioned on grow init (Phase 1)",
+    detail: "Stream and key minted on grow init (Phase 1)",
   });
   checks.push({
     name: "LiteLLM",
