@@ -113,7 +113,7 @@ async function captureSpawn(
     const child = spawn(command, args, {
       cwd: options.cwd,
       env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "inherit"],
     });
     let stdout = "";
     child.stdout?.on("data", (chunk: Buffer | string) => {

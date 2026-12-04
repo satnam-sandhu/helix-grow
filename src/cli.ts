@@ -453,7 +453,13 @@ async function init(
   }
   const dir = installRoot(flags.installDir, process.cwd());
   const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
-  const journey = await readJourney({ cwd: dir, env, spawnCommand });
+  // Rhumb's map is stdout. defaultSpawn inherits the terminal and keeps no bytes,
+  // so the journey read uses the capturing spawn unless a test supplied one.
+  const journey = await readJourney({
+    cwd: dir,
+    env,
+    spawnCommand: options.spawnCommand,
+  });
   const projectId = config.projectId;
   try {
     await client.post(`/projects/${projectId}/journeys`, {
