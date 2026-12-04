@@ -30,6 +30,7 @@ import {
   type SpawnCommand,
 } from "./init.js";
 import { emit, type IO, consoleIO } from "./output.js";
+import { readJourney } from "./rhumb.js";
 import { phaseNotice } from "./phase.js";
 import { findProject, type WhoAmI } from "./session.js";
 
@@ -411,6 +412,12 @@ async function doctor(
       ? { name: "OpenCode", state: "ok", detail: opencode }
       : { name: "OpenCode", state: "warn", detail: "opencode is not on PATH" },
   );
+  const rhumb = await lookupBin("rhumb");
+  checks.push(
+    rhumb
+      ? { name: "Rhumb", state: "ok", detail: rhumb }
+      : { name: "Rhumb", state: "warn", detail: "rhumb is not on PATH" },
+  );
 
   const required = checks.filter((check) => check.state === "fail" || check.state === "missing");
   const payload = { ok: required.length === 0, checks };
@@ -440,7 +447,13 @@ async function init(
   if (!bin) {
     throw new Error("opencode is not on PATH.");
   }
+  const rhumb = await lookup("rhumb");
+  if (!rhumb) {
+    throw new Error("rhumb is not on PATH.");
+  }
   const dir = installRoot(flags.installDir, process.cwd());
+  const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
+  const journey = await readJourney({ cwd: dir, env, spawnCommand });
   const projectId = config.projectId;
   await client.post(`/projects/${projectId}/cauldron/stream`, {});
   const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
@@ -464,7 +477,6 @@ async function init(
       : null;
     const framework = detectFramework(pkg);
     writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
-    const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
     if (shouldInstall) {
       const install = detectInstaller(dir);
       const installer = await lookup(install.command);
@@ -482,7 +494,7 @@ async function init(
       baseUrl,
       model,
       token,
-      prompt: installBrief({ framework, ingestUrl }),
+      prompt: installBrief({ framework, ingestUrl, journey }),
       spawnCommand,
     });
   } catch (err) {

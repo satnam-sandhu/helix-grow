@@ -36,6 +36,36 @@ test("init refuses to run without a session", async () => {
   assert.match(io.err.join(""), /grow login/);
 });
 
+test("init refuses to mint a token when rhumb is missing", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-norhumb-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const calls = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      return new Response("nope", { status: 500 });
+    },
+    lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    spawnCommand: async () => ({ code: 0 }),
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /rhumb is not on PATH/);
+  assert.deepEqual(calls, []);
+});
+
 test("init writes the SDK env and starts OpenCode without showing secrets", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-"));
   const file = path.join(root, "grow.json");
@@ -78,6 +108,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
       record.configPath = options.env.OPENCODE_CONFIG;
     }
     spawned.push(record);
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
     return { code: 0 };
   };
 
@@ -105,21 +136,25 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     JSON.parse(fs.readFileSync(path.join(root, ".helix/cauldron/package.json"), "utf8")).name,
     "@helix/cauldron",
   );
-  assert.equal(spawned[0].command, "npm");
-  assert.deepEqual(spawned[0].args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
-  assert.equal(spawned[1].command, "opencode");
-  assert.deepEqual(spawned[1].args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
-  assert.equal(spawned[1].args[4], "anthropic/claude-sonnet-4-6");
-  assert.equal(spawned[1].config.model, "anthropic/claude-sonnet-4-6");
-  assert.equal(spawned[1].config.small_model, "anthropic/claude-sonnet-4-6");
-  assert.equal(spawned[1].config.agent.build.model, "anthropic/claude-sonnet-4-6");
-  assert.equal(spawned[1].config.agents.build.model, "anthropic/claude-sonnet-4-6");
-  assert.match(spawned[1].args.at(-1), /process\.env\.CAULDRON_KEY/);
-  assert.equal(spawned[1].env.ANTHROPIC_API_KEY, "hx_run_testtoken");
-  assert.equal(spawned[1].config.providers.anthropic.settings.baseURL, "http://localhost:8000/grow/proxy/v1");
-  assert.doesNotMatch(JSON.stringify(spawned[1].config), /hx_run|hx_live/);
-  assert.doesNotMatch(spawned[1].args.join("\n"), /hx_run|hx_live/);
-  assert.equal(fs.existsSync(spawned[1].configPath), false);
+  assert.equal(spawned[0].command, "rhumb");
+  assert.equal(spawned[0].args.at(-1), "--journey");
+  assert.equal(spawned[1].command, "npm");
+  assert.deepEqual(spawned[1].args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
+  assert.equal(spawned[2].command, "opencode");
+  assert.deepEqual(spawned[2].args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
+  assert.equal(spawned[2].args[4], "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[2].config.model, "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[2].config.small_model, "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[2].config.agent.build.model, "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[2].config.agents.build.model, "anthropic/claude-sonnet-4-6");
+  assert.match(spawned[2].args.at(-1), /process\.env\.CAULDRON_KEY/);
+  assert.match(spawned[2].args.at(-1), /Rhumb journey map/);
+  assert.match(spawned[2].args.at(-1), /\/chat/);
+  assert.equal(spawned[2].env.ANTHROPIC_API_KEY, "hx_run_testtoken");
+  assert.equal(spawned[2].config.providers.anthropic.settings.baseURL, "http://localhost:8000/grow/proxy/v1");
+  assert.doesNotMatch(JSON.stringify(spawned[2].config), /hx_run|hx_live/);
+  assert.doesNotMatch(spawned[2].args.join("\n"), /hx_run|hx_live/);
+  assert.equal(fs.existsSync(spawned[2].configPath), false);
   const output = io.out.join("");
   assert.doesNotMatch(output, /hx_live_testkey/);
   assert.doesNotMatch(output, /hx_run_testtoken/);
@@ -152,9 +187,10 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
     configFile: file,
     env: { PATH: "/usr/bin" },
     fetchImpl: initFetch,
-    lookupBin: async (name) => (name === "pnpm" || name === "opencode" ? `/usr/bin/${name}` : null),
+    lookupBin: async (name) => (name === "pnpm" || name === "opencode" || name === "rhumb" ? `/usr/bin/${name}` : null),
     spawnCommand: async (command, args) => {
       spawned.push({ command, args });
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
       return { code: 0 };
     },
     sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
@@ -164,9 +200,11 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
   assert.match(envText, /EXPO_PUBLIC_CAULDRON_KEY=hx_live_testkey/);
   assert.match(envText, /EXPO_PUBLIC_CAULDRON_HOST=http:\/\/ingest.test/);
   assert.doesNotMatch(envText, /^CAULDRON_KEY=/m);
-  assert.equal(spawned[0].command, "pnpm");
-  assert.deepEqual(spawned[0].args, ["install", "--ignore-scripts"]);
-  assert.match(spawned[1].args.at(-1), /process\.env\.EXPO_PUBLIC_CAULDRON_KEY/);
+  assert.equal(spawned[0].command, "rhumb");
+  assert.equal(spawned[1].command, "pnpm");
+  assert.deepEqual(spawned[1].args, ["install", "--ignore-scripts"]);
+  assert.match(spawned[2].args.at(-1), /process\.env\.EXPO_PUBLIC_CAULDRON_KEY/);
+  assert.match(spawned[2].args.at(-1), /\/chat/);
 });
 
 test("init stops when the lockfile's package manager is missing", async () => {
@@ -191,19 +229,33 @@ test("init stops when the lockfile's package manager is missing", async () => {
     configFile: file,
     env: {},
     fetchImpl: initFetch,
-    lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    lookupBin: async (name) => (name === "opencode" || name === "rhumb" ? `/usr/bin/${name}` : null),
     spawnCommand: async (command, args) => {
       spawned.push({ command, args });
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
       return { code: 0 };
     },
     sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
   });
   assert.equal(code, 1);
   assert.match(io.err.join(""), /pnpm is not on PATH/);
-  assert.equal(spawned.length, 0);
+  assert.deepEqual(spawned.map((call) => call.command), ["rhumb"]);
   assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /VITE_CAULDRON_KEY=hx_live_testkey/);
   assert.ok(initFetch.calls.some((href) => href.endsWith("/grow/gateway-token/run_1/expire")));
 });
+
+function journeyStdout() {
+  return JSON.stringify({
+    projects: [
+      {
+        framework: "expo-router",
+        root: ".",
+        ends: { "/chat": [["/", "/chat"]] },
+        gaps: [{ message: "unresolved tab", source_file: "app/_layout.tsx", source_line: 4 }],
+      },
+    ],
+  });
+}
 
 function initFetch(url) {
   const href = String(url);
@@ -303,6 +355,7 @@ test("doctor reports a missing session without calling whoami", async () => {
   const body = JSON.parse(io.out.join(""));
   assert.equal(body.ok, false);
   assert.ok(body.checks.some((check) => check.name === "Session" && check.state === "missing"));
+  assert.ok(body.checks.some((check) => check.name === "Rhumb" && check.state === "warn"));
   assert.ok(body.checks.some((check) => check.name === "Cauldron stream" && check.state === "later"));
   assert.deepEqual(calls, ["http://engine.test/health"]);
   fs.rmSync(file, { force: true });

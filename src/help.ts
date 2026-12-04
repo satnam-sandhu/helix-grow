@@ -19,7 +19,7 @@ Checks
   grow doctor
 
 Install
-  grow init [--install-dir <path>]  Write the Cauldron env, then OpenCode adds @helix/cauldron
+  grow init [--install-dir <path>]  Rhumb maps routes, then OpenCode adds @helix/cauldron
 
 Later
   grow plan                         Phase 1 — approve the install plan

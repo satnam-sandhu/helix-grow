@@ -8,7 +8,7 @@ export const SDK_PACKAGE = "@helix/cauldron";
 export const SDK_SPEC = "file:.helix/cauldron";
 export const ENV_FILE = ".env.local";
 
-export type SpawnResult = { code: number };
+export type SpawnResult = { code: number; stdout?: string };
 
 export type SpawnCommand = (
   command: string,
@@ -120,7 +120,7 @@ export function opencodeConfig(baseUrl: string, model: string): Record<string, u
   };
 }
 
-export function installBrief(input: { framework: string; ingestUrl: string }): string {
+export function installBrief(input: { framework: string; ingestUrl: string; journey: string }): string {
   const names = envNames(input.framework);
   const next =
     input.framework === "next"
@@ -133,7 +133,8 @@ export function installBrief(input: { framework: string; ingestUrl: string }): s
     `Call createClient once at startup with key: process.env.${names.key} and host: process.env.${names.host}.`,
     `${names.key} and ${names.host} are already in .env.local. Do not open, read, or edit .env, .env.local, or any other env file.`,
     "Do not rename these variables. Do not paste the key or the host into source. Do not write them into .env.example.",
-    "Add one createClient().track call on a real user action you can find. Do not invent product events beyond that one.",
+    "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
+    input.journey,
     `The ingest host for this project is ${input.ingestUrl}.`,
     next,
     "Leave the change uncommitted.",
