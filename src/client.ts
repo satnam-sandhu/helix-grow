@@ -14,6 +14,7 @@ export type HelixClient = {
   apiUrl: string;
   health(): Promise<{ status: string }>;
   whoami(): Promise<WhoAmI>;
+  post(path: string, body: unknown): Promise<unknown>;
 };
 
 export function createClient(options: {
@@ -25,8 +26,9 @@ export function createClient(options: {
   const fetchImpl = options.fetchImpl ?? fetch;
   const apiUrl = options.apiUrl.replace(/\/$/, "");
 
-  async function request(path: string, authed: boolean): Promise<unknown> {
+  async function request(path: string, authed: boolean, body?: unknown): Promise<unknown> {
     const headers = new Headers({ Accept: "application/json" });
+    if (body !== undefined) headers.set("Content-Type", "application/json");
     if (authed) {
       if (!options.accessToken) {
         throw new ApiError(401, "Not logged in. Run grow login.");
@@ -39,17 +41,21 @@ export function createClient(options: {
     }
     let response: Response;
     try {
-      response = await fetchImpl(new URL(path, `${apiUrl}/`), { headers });
+      response = await fetchImpl(new URL(path, `${apiUrl}/`), {
+        method: body === undefined ? "GET" : "POST",
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new ApiError(0, `Cannot reach Helix API at ${apiUrl} (${detail})`);
     }
     const text = await response.text();
-    const body = text.length > 0 ? parseJson(text) : null;
+    const payload = text.length > 0 ? parseJson(text) : null;
     if (!response.ok) {
-      throw new ApiError(response.status, errorMessage(response.status, body));
+      throw new ApiError(response.status, errorMessage(response.status, payload));
     }
-    return body;
+    return payload;
   }
 
   return {
@@ -62,6 +68,9 @@ export function createClient(options: {
     },
     async whoami() {
       return parseWhoAmI(await request("/auth/me", true));
+    },
+    post(path: string, body: unknown) {
+      return request(path, true, body);
     },
   };
 }

@@ -1,0 +1,182 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const SDK_PACKAGE = "@helix/cauldron";
+export const SDK_SPEC = "file:.helix/cauldron";
+export const ENV_FILE = ".env.local";
+
+export type SpawnResult = { code: number };
+
+export type SpawnCommand = (
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+) => Promise<SpawnResult>;
+
+export function vendorDir(): string {
+  return fileURLToPath(new URL("../vendor/cauldron", import.meta.url));
+}
+
+export function installRoot(flag: string | undefined, cwd: string): string {
+  const requested = flag?.trim();
+  return path.resolve(requested && requested.length > 0 ? requested : cwd);
+}
+
+export function upsertEnv(text: string, values: Record<string, string>): string {
+  const keys = new Set(Object.keys(values));
+  const kept = text.split(/\r?\n/).filter((line) => {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line);
+    return !(match && keys.has(match[1]));
+  });
+  while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
+  for (const [key, value] of Object.entries(values)) {
+    kept.push(`${key}=${value}`);
+  }
+  return `${kept.join("\n")}\n`;
+}
+
+export function ensureIgnore(text: string, entry: string): string {
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  if (lines.includes(entry)) return text.endsWith("\n") || text.length === 0 ? text : `${text}\n`;
+  const base = text.length === 0 || text.endsWith("\n") ? text : `${text}\n`;
+  return `${base}${entry}\n`;
+}
+
+export function addFileDependency(
+  pkg: Record<string, unknown>,
+): { pkg: Record<string, unknown>; changed: boolean } {
+  const current = pkg.dependencies;
+  const dependencies =
+    current && typeof current === "object" ? { ...(current as Record<string, unknown>) } : {};
+  if (dependencies[SDK_PACKAGE] === SDK_SPEC) {
+    return { pkg, changed: false };
+  }
+  dependencies[SDK_PACKAGE] = SDK_SPEC;
+  return { pkg: { ...pkg, dependencies }, changed: true };
+}
+
+export function detectFramework(pkg: Record<string, unknown> | null): string {
+  const deps = {
+    ...(objectField(pkg?.dependencies)),
+    ...(objectField(pkg?.devDependencies)),
+  };
+  if (deps.next) return "next";
+  if (deps.vite || deps["@remix-run/node"]) return "vite";
+  return "node";
+}
+
+export function opencodeConfig(baseUrl: string, model: string): Record<string, unknown> {
+  return {
+    $schema: "https://opencode.ai/config.json",
+    model: `anthropic/${model}`,
+    providers: {
+      anthropic: {
+        settings: {
+          baseURL: baseUrl,
+          apiKey: "{env:ANTHROPIC_API_KEY}",
+        },
+      },
+    },
+  };
+}
+
+export function installBrief(input: { framework: string; ingestUrl: string }): string {
+  const next =
+    input.framework === "next"
+      ? "This is a Next.js app. Add @helix/cauldron to transpilePackages if the bundler will not compile the local package.\n"
+      : "";
+  return [
+    "Install Helix Cauldron in this repository.",
+    "The package @helix/cauldron is already on disk at .helix/cauldron and package.json depends on file:.helix/cauldron.",
+    "Import it as: import { createClient } from \"@helix/cauldron\".",
+    "Call createClient once at startup with key: process.env.CAULDRON_KEY and host: process.env.CAULDRON_HOST.",
+    "CAULDRON_KEY and CAULDRON_HOST are already in .env.local. Do not open, read, or edit .env, .env.local, or any other env file.",
+    "Do not paste the key or the host into source. Do not write them into .env.example.",
+    "Add one createClient().track call on a real user action you can find. Do not invent product events beyond that one.",
+    `The ingest host for this project is ${input.ingestUrl}.`,
+    next,
+    "Leave the change uncommitted.",
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+export function copySdk(targetDir: string, sourceDir: string): void {
+  const dest = path.join(targetDir, ".helix", "cauldron");
+  fs.mkdirSync(dest, { recursive: true });
+  for (const name of ["package.json", "cauldron.ts"]) {
+    fs.copyFileSync(path.join(sourceDir, name), path.join(dest, name));
+  }
+}
+
+export function writeProjectEnv(targetDir: string, key: string, host: string): void {
+  const file = path.join(targetDir, ENV_FILE);
+  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  fs.writeFileSync(file, upsertEnv(current, { CAULDRON_KEY: key, CAULDRON_HOST: host }), { mode: 0o600 });
+  const ignorePath = path.join(targetDir, ".gitignore");
+  const ignore = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, "utf8") : "";
+  fs.writeFileSync(ignorePath, ensureIgnore(ignore, ENV_FILE));
+}
+
+export function writePackageDependency(targetDir: string): boolean {
+  const file = path.join(targetDir, "package.json");
+  if (!fs.existsSync(file)) return false;
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  const next = addFileDependency(parsed);
+  if (next.changed) {
+    fs.writeFileSync(file, `${JSON.stringify(next.pkg, null, 2)}\n`);
+  }
+  return next.changed || !fs.existsSync(path.join(targetDir, "node_modules", SDK_PACKAGE));
+}
+
+export async function defaultSpawn(
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+): Promise<SpawnResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: "inherit" });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code: code ?? 1 }));
+  });
+}
+
+export async function launchOpenCode(input: {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  baseUrl: string;
+  model: string;
+  token: string;
+  prompt: string;
+  spawnCommand?: SpawnCommand;
+}): Promise<number> {
+  const run = input.spawnCommand ?? defaultSpawn;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-grow-"));
+  const configFile = path.join(dir, "opencode.json");
+  fs.writeFileSync(configFile, `${JSON.stringify(opencodeConfig(input.baseUrl, input.model), null, 2)}\n`, {
+    mode: 0o600,
+  });
+  const env = {
+    ...input.env,
+    ANTHROPIC_API_KEY: input.token,
+    OPENCODE_CONFIG: configFile,
+  };
+  try {
+    const result = await run(
+      "opencode",
+      ["run", "--standalone", "--auto", "--model", `anthropic/${input.model}`, input.prompt],
+      { cwd: input.cwd, env },
+    );
+    return result.code;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function objectField(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") return {};
+  return value as Record<string, unknown>;
+}

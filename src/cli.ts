@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 import { parseArgs, type GlobalFlags } from "./args.js";
@@ -12,6 +14,19 @@ import {
   type GrowConfig,
 } from "./config.js";
 import { HELP, VERSION } from "./help.js";
+import {
+  ENV_FILE,
+  copySdk,
+  defaultSpawn,
+  detectFramework,
+  installBrief,
+  installRoot,
+  launchOpenCode,
+  vendorDir,
+  writePackageDependency,
+  writeProjectEnv,
+  type SpawnCommand,
+} from "./init.js";
 import { emit, type IO, consoleIO } from "./output.js";
 import { phaseNotice } from "./phase.js";
 import { findProject, type WhoAmI } from "./session.js";
@@ -25,6 +40,8 @@ export type RunOptions = {
   configFile?: string;
   lookupBin?: (name: string) => Promise<string | null>;
   openBrowser?: (url: string) => Promise<void>;
+  spawnCommand?: SpawnCommand;
+  sdkDir?: string;
 };
 
 export async function run(argv: string[], options: RunOptions = {}): Promise<number> {
@@ -59,7 +76,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     parsed.kind === "whoami" ||
     parsed.kind === "project-list" ||
     parsed.kind === "project-use" ||
-    parsed.kind === "doctor"
+    parsed.kind === "doctor" ||
+    parsed.kind === "init"
   ) {
     config = await refreshSession(config, file, apiUrl, options.fetchImpl);
   }
@@ -85,7 +103,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "doctor":
         return await doctor(io, parsed.flags, client, config, options.lookupBin ?? whichBin);
       case "init":
-        return later(io, parsed.flags, "init");
+        return await init(io, parsed.flags, client, config, env, options);
       case "plan":
         return later(io, parsed.flags, "plan");
       case "status":
@@ -401,7 +419,88 @@ async function doctor(
   return required.length === 0 ? 0 : 1;
 }
 
-function later(io: IO, flags: GlobalFlags, kind: "init" | "plan" | "status" | "experiments"): number {
+async function init(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+  env: NodeJS.ProcessEnv,
+  options: RunOptions,
+): Promise<number> {
+  if (!config.accessToken) {
+    throw new Error("Not logged in. Run grow login.");
+  }
+  if (!config.projectId) {
+    throw new Error("No project selected. Run grow project use <id>.");
+  }
+  const lookup = options.lookupBin ?? whichBin;
+  const bin = await lookup("opencode");
+  if (!bin) {
+    throw new Error("opencode is not on PATH.");
+  }
+  const dir = installRoot(flags.installDir, process.cwd());
+  const projectId = config.projectId;
+  await client.post(`/projects/${projectId}/cauldron/stream`, {});
+  const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
+  const gateway = asRecord(
+    await client.post(`/projects/${projectId}/grow/gateway-token`, { purpose: "init" }),
+  );
+  const secret = requiredField(key, "secret");
+  const ingestUrl = requiredField(key, "ingest_url");
+  const token = requiredField(gateway, "token");
+  const baseUrl = requiredField(gateway, "base_url");
+  const model = requiredField(gateway, "model");
+  copySdk(dir, options.sdkDir ?? vendorDir());
+  const shouldInstall = writePackageDependency(dir);
+  writeProjectEnv(dir, secret, ingestUrl);
+  const pkgPath = path.join(dir, "package.json");
+  const pkg = fs.existsSync(pkgPath)
+    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
+    : null;
+  const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
+  if (shouldInstall) {
+    const installed = await spawnCommand(
+      "npm",
+      ["install", "--no-audit", "--no-fund", "--ignore-scripts"],
+      { cwd: dir, env },
+    );
+    if (installed.code !== 0) {
+      throw new Error("npm install failed before OpenCode could add the SDK.");
+    }
+  }
+  const code = await launchOpenCode({
+    cwd: dir,
+    env,
+    baseUrl,
+    model,
+    token,
+    prompt: installBrief({ framework: detectFramework(pkg), ingestUrl }),
+    spawnCommand,
+  });
+  const text =
+    code === 0
+      ? `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
+      : `OpenCode exited ${code}.`;
+  emit(io, flags.json, { ok: code === 0, projectId, ingestUrl, envFile: ENV_FILE }, text);
+  return code;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") {
+    throw new Error("Helix returned an empty response.");
+  }
+  return value as Record<string, unknown>;
+}
+
+function requiredField(body: Record<string, unknown>, name: string): string {
+  const value = body[name];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Helix response is missing ${name}.`);
+  }
+  return value.trim();
+}
+
+function later(io: IO, flags: GlobalFlags, kind: "plan" | "status" | "experiments"): number {
   const notice = phaseNotice(kind);
   emit(
     io,

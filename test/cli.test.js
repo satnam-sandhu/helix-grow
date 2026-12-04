@@ -23,15 +23,105 @@ function capture() {
   };
 }
 
-test("init is a phase gate", async () => {
+test("init refuses to run without a session", async () => {
   const io = capture();
-  const code = await run(["init"], { io: io.io });
-  assert.equal(code, 2);
-  assert.match(io.out.join(""), /Phase 1/);
-  assert.match(io.out.join(""), /Cauldron/);
-  assert.doesNotMatch(io.out.join(""), /Umami/);
-  assert.doesNotMatch(io.out.join(""), /PostHog SDK/);
+  const file = path.join(os.tmpdir(), `grow-nosession-${process.pid}-${Date.now()}.json`);
+  const code = await run(["init"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    lookupBin: async () => "/usr/bin/opencode",
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /grow login/);
 });
+
+test("init writes the SDK env and starts OpenCode without showing secrets", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }));
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    const href = String(url);
+    seen.push({ href, body: init?.body });
+    if (href.endsWith("/cauldron/stream")) {
+      return json({ stream_id: "stream_1", ingest_url: "http://ingest.test" });
+    }
+    if (href.endsWith("/cauldron/keys")) {
+      return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+    }
+    if (href.endsWith("/grow/gateway-token")) {
+      return json({
+        token: "hx_run_testtoken",
+        base_url: "http://localhost:8000/grow/proxy/v1",
+        model: "claude-sonnet-4-6",
+      });
+    }
+    return new Response("nope", { status: 404 });
+  };
+  const spawned = [];
+  const spawnCommand = async (command, args, options) => {
+    const record = { command, args, env: options.env };
+    if (command === "opencode") {
+      record.config = JSON.parse(fs.readFileSync(options.env.OPENCODE_CONFIG, "utf8"));
+      record.configPath = options.env.OPENCODE_CONFIG;
+    }
+    spawned.push(record);
+    return { code: 0 };
+  };
+
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl,
+    lookupBin: async () => "/usr/bin/opencode",
+    spawnCommand,
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+
+  assert.equal(code, 0);
+  const envText = fs.readFileSync(path.join(root, ".env.local"), "utf8");
+  assert.match(envText, /CAULDRON_KEY=hx_live_testkey/);
+  assert.match(envText, /CAULDRON_HOST=http:\/\/ingest.test/);
+  assert.doesNotMatch(envText, /hx_run/);
+  assert.match(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), /\.env\.local/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.equal(pkg.dependencies["@helix/cauldron"], "file:.helix/cauldron");
+  assert.equal(pkg.dependencies.next, "15.0.0");
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(root, ".helix/cauldron/package.json"), "utf8")).name,
+    "@helix/cauldron",
+  );
+  assert.equal(spawned[0].command, "npm");
+  assert.equal(spawned[1].command, "opencode");
+  assert.deepEqual(spawned[1].args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
+  assert.equal(spawned[1].args[4], "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[1].env.ANTHROPIC_API_KEY, "hx_run_testtoken");
+  assert.equal(spawned[1].config.providers.anthropic.settings.baseURL, "http://localhost:8000/grow/proxy/v1");
+  assert.doesNotMatch(JSON.stringify(spawned[1].config), /hx_run|hx_live/);
+  assert.doesNotMatch(spawned[1].args.join("\n"), /hx_run|hx_live/);
+  assert.equal(fs.existsSync(spawned[1].configPath), false);
+  const output = io.out.join("");
+  assert.doesNotMatch(output, /hx_live_testkey/);
+  assert.doesNotMatch(output, /hx_run_testtoken/);
+  assert.ok(seen.some((call) => call.href.endsWith("/cauldron/stream")));
+  assert.match(seen.find((call) => call.href.endsWith("/grow/gateway-token")).body, /"purpose":"init"/);
+});
+
+function json(body) {
+  return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+}
 
 test("login stores a verified cookie token and whoami reuses it", async () => {
   const file = path.join(os.tmpdir(), `grow-config-${process.pid}-${Date.now()}.json`);
