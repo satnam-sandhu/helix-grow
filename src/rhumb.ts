@@ -20,11 +20,16 @@ type JourneyProject = {
   gaps?: JourneyGap[];
 };
 
+export type JourneyRead = {
+  document: unknown;
+  brief: string;
+};
+
 export async function readJourney(input: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   spawnCommand?: SpawnCommand;
-}): Promise<string> {
+}): Promise<JourneyRead> {
   const run = input.spawnCommand ?? captureSpawn;
   const result = await run("rhumb", [input.cwd, "--journey"], {
     cwd: input.cwd,
@@ -33,7 +38,9 @@ export async function readJourney(input: {
   if (result.code !== 0) {
     throw new Error("rhumb failed before OpenCode could add the SDK.");
   }
-  return summarizeJourney(result.stdout ?? "");
+  const stdout = result.stdout ?? "";
+  const brief = summarizeJourney(stdout);
+  return { document: JSON.parse(stdout), brief };
 }
 
 export function summarizeJourney(stdout: string): string {

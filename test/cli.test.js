@@ -83,6 +83,9 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   const fetchImpl = async (url, init) => {
     const href = String(url);
     seen.push({ href, body: init?.body });
+    if (href.endsWith("/journeys")) {
+      return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+    }
     if (href.endsWith("/cauldron/stream")) {
       return json({ stream_id: "stream_1", ingest_url: "http://ingest.test" });
     }
@@ -158,6 +161,11 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   const output = io.out.join("");
   assert.doesNotMatch(output, /hx_live_testkey/);
   assert.doesNotMatch(output, /hx_run_testtoken/);
+  const uploaded = seen.find((call) => call.href.endsWith("/journeys"));
+  assert.deepEqual(JSON.parse(uploaded.body), { source: "init", document: JSON.parse(journeyStdout()) });
+  assert.ok(seen.indexOf(uploaded) < seen.findIndex((call) => call.href.endsWith("/cauldron/stream")));
+  assert.ok(seen.indexOf(uploaded) < seen.findIndex((call) => call.href.endsWith("/grow/gateway-token")));
+  assert.doesNotMatch(spawned[2].args.at(-1), /journey_1/);
   assert.ok(seen.some((call) => call.href.endsWith("/cauldron/stream")));
   assert.match(seen.find((call) => call.href.endsWith("/grow/gateway-token")).body, /"purpose":"init"/);
   const expired = seen.find((call) => call.href.endsWith("/grow/gateway-token/run_1/expire"));
@@ -251,7 +259,14 @@ function journeyStdout() {
         framework: "expo-router",
         root: ".",
         ends: { "/chat": [["/", "/chat"]] },
-        gaps: [{ message: "unresolved tab", source_file: "app/_layout.tsx", source_line: 4 }],
+        gaps: [
+          {
+            message: "unresolved tab",
+            source_file: "app/_layout.tsx",
+            source_line: 4,
+            confidence: "medium",
+          },
+        ],
       },
     ],
   });
@@ -260,6 +275,9 @@ function journeyStdout() {
 function initFetch(url) {
   const href = String(url);
   initFetch.calls.push(href);
+  if (href.endsWith("/journeys")) {
+    return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+  }
   if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1", ingest_url: "http://ingest.test" });
   if (href.endsWith("/cauldron/keys")) {
     return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
@@ -277,8 +295,49 @@ function initFetch(url) {
 }
 initFetch.calls = [];
 
-function json(body) {
-  return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+test("init does not mint a run token when the journey map is refused", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-journey-refused-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const calls = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.endsWith("/journeys")) {
+        return new Response(JSON.stringify({ detail: "no" }), {
+          status: 422,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("nope", { status: 500 });
+    },
+    lookupBin: async () => "/usr/bin/opencode",
+    spawnCommand: async (command) => (command === "rhumb" ? { code: 0, stdout: journeyStdout() } : { code: 0 }),
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /The journey map was not saved/);
+  assert.ok(calls.some((href) => href.endsWith("/journeys")));
+  assert.equal(calls.some((href) => href.includes("/grow/gateway-token")), false);
+  assert.equal(calls.some((href) => href.endsWith("/cauldron/stream")), false);
+  assert.equal(fs.existsSync(path.join(root, ".env.local")), false);
+});
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
 test("login stores a verified cookie token and whoami reuses it", async () => {

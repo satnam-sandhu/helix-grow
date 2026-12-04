@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 import { parseArgs, type GlobalFlags } from "./args.js";
 import { browserLogin, refreshAccessToken } from "./browser-login.js";
-import { createClient } from "./client.js";
+import { ApiError, createClient } from "./client.js";
 import {
   configPath,
   readConfig,
@@ -455,6 +455,17 @@ async function init(
   const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
   const journey = await readJourney({ cwd: dir, env, spawnCommand });
   const projectId = config.projectId;
+  try {
+    await client.post(`/projects/${projectId}/journeys`, {
+      source: "init",
+      document: journey.document,
+    });
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw new Error("The journey map was not saved.");
+    }
+    throw err;
+  }
   await client.post(`/projects/${projectId}/cauldron/stream`, {});
   const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
   const gateway = asRecord(
@@ -494,7 +505,7 @@ async function init(
       baseUrl,
       model,
       token,
-      prompt: installBrief({ framework, ingestUrl, journey }),
+      prompt: installBrief({ framework, ingestUrl, journey: journey.brief }),
       spawnCommand,
     });
   } catch (err) {
