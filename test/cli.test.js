@@ -61,11 +61,13 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     }
     if (href.endsWith("/grow/gateway-token")) {
       return json({
+        run_id: "run_1",
         token: "hx_run_testtoken",
         base_url: "http://localhost:8000/grow/proxy/v1",
         model: "claude-sonnet-4-6",
       });
     }
+    if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
     return new Response("nope", { status: 404 });
   };
   const spawned = [];
@@ -104,9 +106,15 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     "@helix/cauldron",
   );
   assert.equal(spawned[0].command, "npm");
+  assert.deepEqual(spawned[0].args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
   assert.equal(spawned[1].command, "opencode");
   assert.deepEqual(spawned[1].args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
   assert.equal(spawned[1].args[4], "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[1].config.model, "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[1].config.small_model, "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[1].config.agent.build.model, "anthropic/claude-sonnet-4-6");
+  assert.equal(spawned[1].config.agents.build.model, "anthropic/claude-sonnet-4-6");
+  assert.match(spawned[1].args.at(-1), /process\.env\.CAULDRON_KEY/);
   assert.equal(spawned[1].env.ANTHROPIC_API_KEY, "hx_run_testtoken");
   assert.equal(spawned[1].config.providers.anthropic.settings.baseURL, "http://localhost:8000/grow/proxy/v1");
   assert.doesNotMatch(JSON.stringify(spawned[1].config), /hx_run|hx_live/);
@@ -117,7 +125,105 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.doesNotMatch(output, /hx_run_testtoken/);
   assert.ok(seen.some((call) => call.href.endsWith("/cauldron/stream")));
   assert.match(seen.find((call) => call.href.endsWith("/grow/gateway-token")).body, /"purpose":"init"/);
+  const expired = seen.find((call) => call.href.endsWith("/grow/gateway-token/run_1/expire"));
+  assert.equal(expired.body, "{}");
+  assert.doesNotMatch(expired.href, /hx_run/);
+  assert.ok(seen.indexOf(expired) > seen.findIndex((call) => call.href.endsWith("/grow/gateway-token")));
 });
+
+test("init uses the lockfile installer and the bundler's env names", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-expo-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { expo: "55.0.0" } }));
+  fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+  const spawned = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: initFetch,
+    lookupBin: async (name) => (name === "pnpm" || name === "opencode" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args) => {
+      spawned.push({ command, args });
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+  assert.equal(code, 0);
+  const envText = fs.readFileSync(path.join(root, ".env.local"), "utf8");
+  assert.match(envText, /EXPO_PUBLIC_CAULDRON_KEY=hx_live_testkey/);
+  assert.match(envText, /EXPO_PUBLIC_CAULDRON_HOST=http:\/\/ingest.test/);
+  assert.doesNotMatch(envText, /^CAULDRON_KEY=/m);
+  assert.equal(spawned[0].command, "pnpm");
+  assert.deepEqual(spawned[0].args, ["install", "--ignore-scripts"]);
+  assert.match(spawned[1].args.at(-1), /process\.env\.EXPO_PUBLIC_CAULDRON_KEY/);
+});
+
+test("init stops when the lockfile's package manager is missing", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-pnpm-missing-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { vite: "6.0.0" } }));
+  fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+  const spawned = [];
+  const io = capture();
+  initFetch.calls = [];
+  const code = await run(["init", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: initFetch,
+    lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    spawnCommand: async (command, args) => {
+      spawned.push({ command, args });
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /pnpm is not on PATH/);
+  assert.equal(spawned.length, 0);
+  assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /VITE_CAULDRON_KEY=hx_live_testkey/);
+  assert.ok(initFetch.calls.some((href) => href.endsWith("/grow/gateway-token/run_1/expire")));
+});
+
+function initFetch(url) {
+  const href = String(url);
+  initFetch.calls.push(href);
+  if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1", ingest_url: "http://ingest.test" });
+  if (href.endsWith("/cauldron/keys")) {
+    return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+  }
+  if (href.endsWith("/grow/gateway-token")) {
+    return json({
+      run_id: "run_1",
+      token: "hx_run_testtoken",
+      base_url: "http://localhost:8000/grow/proxy/v1",
+      model: "claude-sonnet-4-6",
+    });
+  }
+  if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
+  return new Response("nope", { status: 404 });
+}
+initFetch.calls = [];
 
 function json(body) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });

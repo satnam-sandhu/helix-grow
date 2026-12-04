@@ -19,6 +19,8 @@ import {
   copySdk,
   defaultSpawn,
   detectFramework,
+  detectInstaller,
+  envNames,
   installBrief,
   installRoot,
   launchOpenCode,
@@ -448,41 +450,70 @@ async function init(
   const secret = requiredField(key, "secret");
   const ingestUrl = requiredField(key, "ingest_url");
   const token = requiredField(gateway, "token");
+  const runId = requiredField(gateway, "run_id");
   const baseUrl = requiredField(gateway, "base_url");
   const model = requiredField(gateway, "model");
-  copySdk(dir, options.sdkDir ?? vendorDir());
-  const shouldInstall = writePackageDependency(dir);
-  writeProjectEnv(dir, secret, ingestUrl);
-  const pkgPath = path.join(dir, "package.json");
-  const pkg = fs.existsSync(pkgPath)
-    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
-    : null;
-  const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
-  if (shouldInstall) {
-    const installed = await spawnCommand(
-      "npm",
-      ["install", "--no-audit", "--no-fund", "--ignore-scripts"],
-      { cwd: dir, env },
-    );
-    if (installed.code !== 0) {
-      throw new Error("npm install failed before OpenCode could add the SDK.");
+  let code = 1;
+  let failure: Error | null = null;
+  try {
+    copySdk(dir, options.sdkDir ?? vendorDir());
+    const shouldInstall = writePackageDependency(dir);
+    const pkgPath = path.join(dir, "package.json");
+    const pkg = fs.existsSync(pkgPath)
+      ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
+      : null;
+    const framework = detectFramework(pkg);
+    writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
+    const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
+    if (shouldInstall) {
+      const install = detectInstaller(dir);
+      const installer = await lookup(install.command);
+      if (!installer) {
+        throw new Error(`${install.command} is not on PATH. This repository uses ${install.command}.`);
+      }
+      const installed = await spawnCommand(install.command, install.args, { cwd: dir, env });
+      if (installed.code !== 0) {
+        throw new Error(`${install.command} install failed before OpenCode could add the SDK.`);
+      }
     }
+    code = await launchOpenCode({
+      cwd: dir,
+      env,
+      baseUrl,
+      model,
+      token,
+      prompt: installBrief({ framework, ingestUrl }),
+      spawnCommand,
+    });
+  } catch (err) {
+    failure = err instanceof Error ? err : new Error(String(err));
   }
-  const code = await launchOpenCode({
-    cwd: dir,
-    env,
-    baseUrl,
-    model,
-    token,
-    prompt: installBrief({ framework: detectFramework(pkg), ingestUrl }),
-    spawnCommand,
-  });
+  const expireError = await expireRun(client, projectId, runId);
+  if (failure) {
+    throw expireError ? new Error(`${failure.message} ${expireError}`) : failure;
+  }
+  if (expireError) {
+    throw new Error(`OpenCode finished. ${expireError}`);
+  }
   const text =
     code === 0
       ? `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
       : `OpenCode exited ${code}.`;
   emit(io, flags.json, { ok: code === 0, projectId, ingestUrl, envFile: ENV_FILE }, text);
   return code;
+}
+
+async function expireRun(
+  client: ReturnType<typeof createClient>,
+  projectId: string,
+  runId: string,
+): Promise<string | null> {
+  try {
+    await client.post(`/projects/${projectId}/grow/gateway-token/${runId}/expire`, {});
+    return null;
+  } catch {
+    return "The run token could not be expired.";
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

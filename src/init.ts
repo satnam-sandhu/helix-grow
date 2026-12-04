@@ -58,20 +58,57 @@ export function addFileDependency(
   return { pkg: { ...pkg, dependencies }, changed: true };
 }
 
+export type EnvNames = { key: string; host: string };
+
+export type InstallCommand = { command: string; args: string[] };
+
 export function detectFramework(pkg: Record<string, unknown> | null): string {
   const deps = {
     ...(objectField(pkg?.dependencies)),
     ...(objectField(pkg?.devDependencies)),
   };
+  if (deps.expo) return "expo";
   if (deps.next) return "next";
-  if (deps.vite || deps["@remix-run/node"]) return "vite";
+  if (deps.vite) return "vite";
   return "node";
 }
 
+export function envNames(framework: string): EnvNames {
+  if (framework === "expo") {
+    return { key: "EXPO_PUBLIC_CAULDRON_KEY", host: "EXPO_PUBLIC_CAULDRON_HOST" };
+  }
+  if (framework === "vite") {
+    return { key: "VITE_CAULDRON_KEY", host: "VITE_CAULDRON_HOST" };
+  }
+  return { key: "CAULDRON_KEY", host: "CAULDRON_HOST" };
+}
+
+export function detectInstaller(dir: string): InstallCommand {
+  const has = (name: string) => fs.existsSync(path.join(dir, name));
+  if (has("pnpm-lock.yaml") || has("pnpm-workspace.yaml")) {
+    return { command: "pnpm", args: ["install", "--ignore-scripts"] };
+  }
+  if (has("yarn.lock")) {
+    return { command: "yarn", args: ["install", "--ignore-scripts"] };
+  }
+  if (has("bun.lock") || has("bun.lockb")) {
+    return { command: "bun", args: ["install", "--ignore-scripts"] };
+  }
+  return { command: "npm", args: ["install", "--no-audit", "--no-fund", "--ignore-scripts"] };
+}
+
 export function opencodeConfig(baseUrl: string, model: string): Record<string, unknown> {
+  const selected = `anthropic/${model}`;
   return {
     $schema: "https://opencode.ai/config.json",
-    model: `anthropic/${model}`,
+    model: selected,
+    small_model: selected,
+    agent: {
+      build: { model: selected },
+    },
+    agents: {
+      build: { model: selected },
+    },
     providers: {
       anthropic: {
         settings: {
@@ -84,6 +121,7 @@ export function opencodeConfig(baseUrl: string, model: string): Record<string, u
 }
 
 export function installBrief(input: { framework: string; ingestUrl: string }): string {
+  const names = envNames(input.framework);
   const next =
     input.framework === "next"
       ? "This is a Next.js app. Add @helix/cauldron to transpilePackages if the bundler will not compile the local package.\n"
@@ -92,9 +130,9 @@ export function installBrief(input: { framework: string; ingestUrl: string }): s
     "Install Helix Cauldron in this repository.",
     "The package @helix/cauldron is already on disk at .helix/cauldron and package.json depends on file:.helix/cauldron.",
     "Import it as: import { createClient } from \"@helix/cauldron\".",
-    "Call createClient once at startup with key: process.env.CAULDRON_KEY and host: process.env.CAULDRON_HOST.",
-    "CAULDRON_KEY and CAULDRON_HOST are already in .env.local. Do not open, read, or edit .env, .env.local, or any other env file.",
-    "Do not paste the key or the host into source. Do not write them into .env.example.",
+    `Call createClient once at startup with key: process.env.${names.key} and host: process.env.${names.host}.`,
+    `${names.key} and ${names.host} are already in .env.local. Do not open, read, or edit .env, .env.local, or any other env file.`,
+    "Do not rename these variables. Do not paste the key or the host into source. Do not write them into .env.example.",
     "Add one createClient().track call on a real user action you can find. Do not invent product events beyond that one.",
     `The ingest host for this project is ${input.ingestUrl}.`,
     next,
@@ -112,10 +150,10 @@ export function copySdk(targetDir: string, sourceDir: string): void {
   }
 }
 
-export function writeProjectEnv(targetDir: string, key: string, host: string): void {
+export function writeProjectEnv(targetDir: string, key: string, host: string, names: EnvNames = envNames("node")): void {
   const file = path.join(targetDir, ENV_FILE);
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  fs.writeFileSync(file, upsertEnv(current, { CAULDRON_KEY: key, CAULDRON_HOST: host }), { mode: 0o600 });
+  fs.writeFileSync(file, upsertEnv(current, { [names.key]: key, [names.host]: host }), { mode: 0o600 });
   const ignorePath = path.join(targetDir, ".gitignore");
   const ignore = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, "utf8") : "";
   fs.writeFileSync(ignorePath, ensureIgnore(ignore, ENV_FILE));

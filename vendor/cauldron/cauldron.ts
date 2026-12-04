@@ -94,7 +94,7 @@ export function createClient(options: {
       body: JSON.stringify(body),
     })
     if (response.status === 429 && attempt < 3) {
-      const payload = await response.json().catch(() => ({}))
+      const payload: { retry_after?: number } = await response.json().catch((): { retry_after?: number } => ({}))
       const parsed = Number(payload.retry_after)
       const wait = Number.isFinite(parsed) && parsed >= 0 ? parsed : 1
       await new Promise((resolve) => setTimeout(resolve, wait * 1000))
