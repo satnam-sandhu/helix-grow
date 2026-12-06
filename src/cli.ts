@@ -19,14 +19,15 @@ import {
   copySdk,
   defaultSpawn,
   detectFramework,
-  detectInstaller,
   envNames,
+  installerCandidates,
   installBrief,
   installRoot,
   launchOpenCode,
   vendorDir,
   writePackageDependency,
   writeProjectEnv,
+  type InstallCommand,
   type SpawnCommand,
 } from "./init.js";
 import { emit, type IO, consoleIO } from "./output.js";
@@ -495,11 +496,7 @@ async function init(
     const framework = detectFramework(pkg);
     writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
     if (shouldInstall) {
-      const install = detectInstaller(dir);
-      const installer = await lookup(install.command);
-      if (!installer) {
-        throw new Error(`${install.command} is not on PATH. This repository uses ${install.command}.`);
-      }
+      const install = await selectInstaller(dir, lookup);
       const installed = await spawnCommand(install.command, install.args, { cwd: dir, env });
       if (installed.code !== 0) {
         throw new Error(`${install.command} install failed before OpenCode could add the SDK.`);
@@ -577,6 +574,18 @@ function publicUser(me: WhoAmI): { id: string; email: string; displayName: strin
     email: me.user.email,
     displayName: me.user.displayName,
   };
+}
+
+async function selectInstaller(
+  dir: string,
+  lookup: (name: string) => Promise<string | null>,
+): Promise<InstallCommand> {
+  const candidates = installerCandidates(dir);
+  for (const candidate of candidates) {
+    if (await lookup(candidate.command)) return candidate;
+  }
+  const preferred = candidates[0].command;
+  throw new Error(`${preferred} is not on PATH. This repository uses ${preferred}.`);
 }
 
 async function whichBin(name: string): Promise<string | null> {

@@ -215,6 +215,41 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
   assert.match(spawned[2].args.at(-1), /\/chat/);
 });
 
+test("init uses npm when pnpm is missing and package-lock.json is present", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-npm-fallback-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { vite: "6.0.0" } }));
+  fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+  fs.writeFileSync(path.join(root, "package-lock.json"), "{}\n");
+  const spawned = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: initFetch,
+    lookupBin: async (name) => (name === "npm" || name === "opencode" || name === "rhumb" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args) => {
+      spawned.push({ command, args });
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+  assert.equal(code, 0);
+  assert.equal(spawned[1].command, "npm");
+  assert.deepEqual(spawned[1].args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
+});
+
 test("init stops when the lockfile's package manager is missing", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-pnpm-missing-"));
   const file = path.join(root, "grow.json");

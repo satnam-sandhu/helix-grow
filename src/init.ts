@@ -83,18 +83,31 @@ export function envNames(framework: string): EnvNames {
   return { key: "CAULDRON_KEY", host: "CAULDRON_HOST" };
 }
 
-export function detectInstaller(dir: string): InstallCommand {
+const NPM_INSTALL: InstallCommand = {
+  command: "npm",
+  args: ["install", "--no-audit", "--no-fund", "--ignore-scripts"],
+};
+
+export function installerCandidates(dir: string): InstallCommand[] {
   const has = (name: string) => fs.existsSync(path.join(dir, name));
+  const found: InstallCommand[] = [];
   if (has("pnpm-lock.yaml") || has("pnpm-workspace.yaml")) {
-    return { command: "pnpm", args: ["install", "--ignore-scripts"] };
+    found.push({ command: "pnpm", args: ["install", "--ignore-scripts"] });
   }
   if (has("yarn.lock")) {
-    return { command: "yarn", args: ["install", "--ignore-scripts"] };
+    found.push({ command: "yarn", args: ["install", "--ignore-scripts"] });
   }
   if (has("bun.lock") || has("bun.lockb")) {
-    return { command: "bun", args: ["install", "--ignore-scripts"] };
+    found.push({ command: "bun", args: ["install", "--ignore-scripts"] });
   }
-  return { command: "npm", args: ["install", "--no-audit", "--no-fund", "--ignore-scripts"] };
+  if (has("package-lock.json") || found.length === 0) {
+    found.push(NPM_INSTALL);
+  }
+  return found;
+}
+
+export function detectInstaller(dir: string): InstallCommand {
+  return installerCandidates(dir)[0];
 }
 
 export function opencodeConfig(baseUrl: string, model: string): Record<string, unknown> {
