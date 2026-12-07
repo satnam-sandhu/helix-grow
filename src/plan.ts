@@ -156,6 +156,52 @@ export function writePlan(dir: string, plan: InstrumentationPlan): string {
   return file;
 }
 
+export function readApprovedPlan(dir: string): InstrumentationPlan | null {
+  const file = path.join(dir, PLAN_FILE);
+  if (!fs.existsSync(file)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const body = parsed as Record<string, unknown>;
+  if (body.approved !== true) return null;
+  if (body.scope !== "core" && body.scope !== "full") return null;
+  if (typeof body.projectId !== "string" || body.projectId.length === 0) return null;
+  if (typeof body.projectName !== "string" || body.projectName.length === 0) return null;
+  const events = approvedEvents(body.events);
+  if (events.length === 0) return null;
+  const planTier = typeof body.planTier === "string" && body.planTier.length > 0 ? body.planTier : "free";
+  const summary = typeof body.summary === "string" ? body.summary : "";
+  return {
+    scope: body.scope,
+    scopeLabel: body.scope === "core" ? "Core instrumentation" : "Full instrumentation",
+    planTier,
+    projectId: body.projectId,
+    projectName: body.projectName,
+    summary,
+    answers: {},
+    events,
+  };
+}
+
+function approvedEvents(value: unknown): PlanEvent[] {
+  if (!Array.isArray(value)) return [];
+  const events: PlanEvent[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const event = item as Record<string, unknown>;
+    if (typeof event.name !== "string" || event.name.length === 0) continue;
+    if (typeof event.route !== "string" || event.route.length === 0) continue;
+    if (typeof event.journey !== "string" || event.journey.length === 0) continue;
+    if (typeof event.why !== "string" || event.why.length === 0) continue;
+    events.push({ name: event.name, route: event.route, journey: event.journey, why: event.why });
+  }
+  return events;
+}
+
 function mergeEvents(scope: "core" | "full", paths: JourneyPath[], model: ModelPlan): PlanEvent[] {
   const fromModel = eventsFromModel(model);
   const inScope = inScopePaths(scope, paths, model.ahaEnds ?? []);

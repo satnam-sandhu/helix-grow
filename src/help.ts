@@ -19,8 +19,7 @@ Checks
   grow doctor
 
 Install
-  grow init [--install-dir <path>]  Sign in, pick a Product DNA project, approve the plan, then instrument
-  grow plan [--install-dir <path>]  Analyze the repo and save the instrumentation plan
+  grow init [--install-dir <path>]  Draft a plan, approve it, then instrument. A later run resumes after the last finished step.
 
 Later
   grow status                       Grow run and pull request
@@ -38,7 +37,7 @@ Flags
   --help            Show this help
   --version         Print ${VERSION}
 
-grow init asks which Product DNA project to link. OpenCode drafts the plan from Product DNA and the journey map. On Free, the plan covers every journey that reaches the aha moment. On any other plan, it covers every journey. Instrumentation starts only after you approve. Rhumb, the package install, and OpenCode stay quiet. Pass --yes to accept the only choice.
+grow init asks which Product DNA project to link. OpenCode drafts the plan from Product DNA and the journey map. On Free, the plan covers every journey that reaches the aha moment. On any other plan, it covers every journey. Instrumentation starts only after you approve. The approved plan and each later step are saved in the repository. The next grow init in that repository continues after the last finished step, including the project and repository you already linked. An experiment implementation drafts its own plan when that command ships. Rhumb, the package install, and OpenCode stay quiet. Pass --yes to accept the only choice.
 
 grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.

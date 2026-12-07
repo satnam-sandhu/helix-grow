@@ -14,7 +14,8 @@ const INIT = [
 
 const EXPERIMENTS = [
   "Experiment commands are Phase 2, and they are not built yet.",
-  "grow exp implement waits until the engine can read Cauldron metrics for the instrumented project.",
+  "grow exp implement will draft and save its own plan, then resume from the last finished step. It does not reuse the instrumentation plan.",
+  "It waits until the engine can read Cauldron metrics for the instrumented project.",
   "The implement path ships Cauldron events. GrowthBook is not part of Phase 2.",
 ].join("\n");
 

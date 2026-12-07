@@ -60,7 +60,7 @@ export function addFileDependency(
 
 export type EnvNames = { key: string; host: string };
 
-export type InstallCommand = { command: string; args: string[] };
+export type InstallCommand = { command: string; args: string[]; env?: Record<string, string> };
 
 export function detectFramework(pkg: Record<string, unknown> | null): string {
   const deps = {
@@ -95,7 +95,7 @@ export function installerCandidates(dir: string): InstallCommand[] {
     found.push({ command: "pnpm", args: ["install", "--ignore-scripts"] });
   }
   if (has("yarn.lock")) {
-    found.push({ command: "yarn", args: ["install", "--ignore-scripts"] });
+    found.push(yarnInstall(dir));
   }
   if (has("bun.lock") || has("bun.lockb")) {
     found.push({ command: "bun", args: ["install", "--ignore-scripts"] });
@@ -108,6 +108,27 @@ export function installerCandidates(dir: string): InstallCommand[] {
 
 export function detectInstaller(dir: string): InstallCommand {
   return installerCandidates(dir)[0];
+}
+
+function yarnInstall(dir: string): InstallCommand {
+  if (yarnBerry(dir)) {
+    return { command: "yarn", args: ["install"], env: { YARN_ENABLE_SCRIPTS: "false" } };
+  }
+  return { command: "yarn", args: ["install", "--ignore-scripts"] };
+}
+
+function yarnBerry(dir: string): boolean {
+  if (fs.existsSync(path.join(dir, ".yarnrc.yml"))) return true;
+  const file = path.join(dir, "package.json");
+  if (!fs.existsSync(file)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(file, "utf8")) as { packageManager?: unknown };
+    const manager = typeof pkg.packageManager === "string" ? pkg.packageManager : "";
+    const major = /^yarn@(\d+)/.exec(manager);
+    return major ? Number(major[1]) >= 2 : false;
+  } catch {
+    return false;
+  }
 }
 
 export function opencodeConfig(baseUrl: string, model: string): Record<string, unknown> {

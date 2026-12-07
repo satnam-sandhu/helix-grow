@@ -92,7 +92,7 @@ test("init starts sign-in when there is no session", async () => {
   assert.match(io.err.join(""), /sign-in/);
 });
 
-test("plan drafts from source when rhumb fails", async () => {
+test("init drafts from source when rhumb fails", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-norhumb-"));
   const file = path.join(root, "grow.json");
   fs.writeFileSync(
@@ -104,9 +104,10 @@ test("plan drafts from source when rhumb fails", async () => {
       projectId: "proj_1",
     }),
   );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
   let prompt = "";
   const io = capture();
-  const code = await run(["plan", "--install-dir", root, "--yes", "--json"], {
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
     io: io.io,
     configFile: file,
     env: {},
@@ -114,6 +115,11 @@ test("plan drafts from source when rhumb fails", async () => {
       const href = String(url);
       if (href.endsWith("/auth/me")) return json(mePayload());
       if (href.endsWith("/product-dna")) return json(dnaPayload());
+      if (href.endsWith("/journeys")) return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+      if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+      if (href.endsWith("/cauldron/keys")) {
+        return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+      }
       if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
         return json({
           run_id: "run_1",
@@ -124,7 +130,7 @@ test("plan drafts from source when rhumb fails", async () => {
       }
       return new Response("nope", { status: 404 });
     },
-    lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    lookupBin: async (name) => (name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null),
     spawnCommand: async (command, args, options) => {
       if (command === "rhumb") {
         return { code: 1, stderr: "Error: No frontend projects detected in the given path.\n" };
@@ -140,16 +146,24 @@ test("plan drafts from source when rhumb fails", async () => {
       }
       return { code: 0 };
     },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
   assert.match(prompt, /did not return a journey map/);
   assert.match(prompt, /Read the source/);
-  const body = JSON.parse(io.out.join(""));
+  const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
   assert.deepEqual(
-    body.events.map((event) => event.route),
+    saved.events.map((event) => event.route),
     ["/doc/:id"],
   );
+});
+
+test("grow plan is not a command", async () => {
+  const io = capture();
+  const code = await run(["plan", "--yes"], { io: io.io, env: {} });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /grow init drafts the plan/);
 });
 
 test("init writes the SDK env and starts OpenCode without showing secrets", async () => {
@@ -393,6 +407,47 @@ test("init uses npm when pnpm is missing and package-lock.json is present", asyn
   assert.deepEqual(npm.args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
 });
 
+test("init installs a Yarn 4 repository without ignore-scripts", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-yarn4-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", packageManager: "yarn@4.18.0", dependencies: { vite: "6.0.0" } }),
+  );
+  fs.writeFileSync(path.join(root, "yarn.lock"), "# yarn lockfile v1\n");
+  fs.writeFileSync(path.join(root, ".yarnrc.yml"), "nodeLinker: node-modules\n");
+  const spawned = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: initFetch,
+    lookupBin: async (name) => (name === "yarn" || name === "opencode" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args, options) => {
+      spawned.push({ command, args, scripts: options.env.YARN_ENABLE_SCRIPTS });
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 0);
+  const yarn = spawned.find((call) => call.command === "yarn");
+  assert.deepEqual(yarn.args, ["install"]);
+  assert.equal(yarn.scripts, "false");
+});
+
 test("init stops when the lockfile's package manager is missing", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-pnpm-missing-"));
   const file = path.join(root, "grow.json");
@@ -429,6 +484,7 @@ test("init stops when the lockfile's package manager is missing", async () => {
   assert.match(io.out.join(""), /pnpm is not on PATH/);
   assert.match(io.out.join(""), /✗  Installing packages/);
   assert.doesNotMatch(io.out.join(""), /Adding a track call/);
+  assert.doesNotMatch(io.out.join(""), /✓  Finishing/);
   assert.deepEqual(spawned.map((call) => call.command), ["rhumb", "opencode"]);
   assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /VITE_CAULDRON_KEY=hx_live_testkey/);
   assert.ok(initFetch.calls.some((href) => href.endsWith("/grow/gateway-token/run_1/expire")));
@@ -660,7 +716,7 @@ test("init does not instrument when the plan is declined", async () => {
   assert.equal(fs.existsSync(path.join(root, ".helix/grow-plan.json")), false);
 });
 
-test("grow plan saves every journey on a paid organization and does not instrument", async () => {
+test("init on a paid organization plans every journey and then instruments", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-"));
   const file = path.join(root, "grow.json");
   fs.writeFileSync(
@@ -672,9 +728,10 @@ test("grow plan saves every journey on a paid organization and does not instrume
       projectId: "proj_1",
     }),
   );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
   const spawned = [];
   const io = capture();
-  const code = await run(["plan", "--install-dir", root, "--json"], {
+  const code = await run(["init", "--install-dir", root, "--json"], {
     io: io.io,
     configFile: file,
     env: {},
@@ -682,6 +739,11 @@ test("grow plan saves every journey on a paid organization and does not instrume
       const href = String(url);
       if (href.endsWith("/auth/me")) return json(mePayload("pro"));
       if (href.endsWith("/product-dna")) return json(dnaPayload("pro"));
+      if (href.endsWith("/journeys")) return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+      if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+      if (href.endsWith("/cauldron/keys")) {
+        return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+      }
       if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
         return json({
           run_id: "run_1",
@@ -692,9 +754,9 @@ test("grow plan saves every journey on a paid organization and does not instrume
       }
       return new Response("nope", { status: 404 });
     },
-    lookupBin: async (name) => (name === "rhumb" || name === "opencode" ? `/usr/bin/${name}` : null),
+    lookupBin: async (name) => (name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null),
     spawnCommand: async (command, args, options) => {
-      spawned.push(command);
+      spawned.push({ command, plan: planPrompt(args) });
       if (command === "opencode" && planPrompt(args)) {
         writeDraft(options.cwd, {
           summary: "Every journey.",
@@ -706,21 +768,220 @@ test("grow plan saves every journey on a paid organization and does not instrume
       return {
         code: 0,
         stdout: JSON.stringify({
-          projects: [{ framework: "expo-router", root: ".", ends: { "/chat": [["/chat"]], "/deploy": [["/deploy"]] } }],
+          projects: [
+            {
+              framework: "expo-router",
+              root: ".",
+              ends: { "/chat": [["/chat"]], "/deploy": [["/deploy"]] },
+              gaps: [],
+            },
+          ],
         }),
       };
     },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
-  assert.deepEqual(spawned, ["rhumb", "opencode"]);
-  const body = JSON.parse(io.out.join(""));
-  assert.equal(body.scope, "full");
+  assert.equal(spawned[0].command, "rhumb");
+  assert.equal(spawned.filter((call) => call.command === "opencode" && call.plan).length, 1);
+  assert.equal(spawned.filter((call) => call.command === "opencode" && !call.plan).length, 1);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
+  assert.equal(saved.approved, true);
+  assert.equal(saved.scope, "full");
   assert.deepEqual(
-    body.events.map((event) => event.route),
+    saved.events.map((event) => event.route),
     ["/chat", "/deploy"],
   );
-  assert.equal(JSON.parse(fs.readFileSync(body.planFile, "utf8")).approved, true);
+});
+
+test("init resumes after the plan when Cauldron was unavailable", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-resume-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { vite: "6.0.0" } }));
+  let streamCalls = 0;
+  const journeyPosts = [];
+  const fetchImpl = async (url, request) => {
+    const href = String(url);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/product-dna")) return json(dnaPayload());
+    if (href.endsWith("/journeys")) {
+      if (request?.body) {
+        journeyPosts.push(request.body);
+        return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+      }
+      return json({ id: null, document: null });
+    }
+    if (href.endsWith("/cauldron/stream")) {
+      streamCalls += 1;
+      if (streamCalls === 1) {
+        return new Response(JSON.stringify({ detail: "Cauldron unavailable" }), {
+          status: 502,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return json({ stream_id: "stream_1" });
+    }
+    if (href.endsWith("/cauldron/keys")) {
+      return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+    }
+    if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
+      return json({
+        run_id: "run_1",
+        token: "hx_run_testtoken",
+        base_url: "http://localhost:8000/grow/proxy/v1",
+        model: "claude-sonnet-4-6",
+      });
+    }
+    return new Response("nope", { status: 404 });
+  };
+  const firstSpawned = [];
+  const first = capture();
+  const firstCode = await run(["init", "--install-dir", root, "--yes"], {
+    io: first.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async (name) => (name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args, options) => {
+      firstSpawned.push(command);
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(firstCode, 1);
+  assert.match(first.out.join(""), /Cauldron unavailable/);
+  assert.deepEqual(firstSpawned, ["rhumb", "opencode"]);
+  assert.equal(fs.existsSync(path.join(root, ".env.local")), false);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
+  assert.deepEqual(checkpoint.runs[0].completed, ["plan", "journey"]);
+  assert.equal(journeyPosts.length, 1);
+
+  const secondSpawned = [];
+  const questions = [];
+  const second = capture();
+  const secondCode = await run(["init", "--install-dir", root], {
+    io: second.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async (name) => (name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args) => {
+      secondSpawned.push({ command, plan: planPrompt(args) });
+      return { code: 0, stdout: "added 1 package\n" };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: async (question) => {
+      questions.push(question);
+      return approve(question);
+    },
+  });
+  assert.equal(secondCode, 0);
+  assert.deepEqual(questions, []);
+  assert.doesNotMatch(second.out.join(""), /Select a project/);
+  assert.doesNotMatch(second.out.join(""), /Answer yes or no/);
+  assert.equal(journeyPosts.length, 1);
+  assert.equal(streamCalls, 2);
+  assert.deepEqual(
+    secondSpawned.map((call) => call.command),
+    ["npm", "opencode"],
+  );
+  assert.equal(secondSpawned.some((call) => call.plan), false);
+  assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /VITE_CAULDRON_HOST=http:\/\/ingest.test/);
+  assert.match(second.out.join(""), /Resuming the approved plan/);
+  assert.match(second.out.join(""), /Already saved/);
+});
+
+test("init resumes a saved plan when the journey is already stored", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-legacy-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      scope: "full",
+      planTier: "pro_plus",
+      projectId: "proj_1",
+      projectName: "Outline",
+      summary: "Saved earlier.",
+      events: [
+        { name: "home_viewed", route: "/home", journey: "/ -> /home", why: "A teammate lands on home." },
+      ],
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "outline", dependencies: { vite: "6.0.0" } }));
+  const calls = [];
+  const spawned = [];
+  const questions = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url, request) => {
+      const href = String(url);
+      calls.push({ href, body: request?.body });
+      if (href.endsWith("/auth/me")) return json(mePayload("pro_plus"));
+      if (href.endsWith("/journeys") && !request?.body) {
+        return json({ id: "journey_1", source: "init", document: JSON.parse(journeyStdout()) });
+      }
+      if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+      if (href.endsWith("/cauldron/keys")) {
+        return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+      }
+      if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
+        return json({
+          run_id: "run_1",
+          token: "hx_run_testtoken",
+          base_url: "http://localhost:8000/grow/proxy/v1",
+          model: "claude-sonnet-4-6",
+        });
+      }
+      return new Response("nope", { status: 404 });
+    },
+    lookupBin: async (name) => (name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args) => {
+      spawned.push({ command, plan: planPrompt(args) });
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: async (question) => {
+      questions.push(question);
+      return approve(question);
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(questions, []);
+  assert.equal(spawned.some((call) => call.command === "rhumb"), false);
+  assert.equal(spawned.some((call) => call.plan), false);
+  assert.equal(calls.some((call) => call.href.endsWith("/journeys") && call.body), false);
+  assert.equal(calls.some((call) => call.href.endsWith("/product-dna")), false);
+  assert.ok(calls.some((call) => call.href.endsWith("/cauldron/stream")));
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.resumed, true);
+  assert.equal(body.ok, true);
 });
 
 function json(body, status = 200) {

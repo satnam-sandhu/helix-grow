@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { GlobalFlags } from "./args.js";
-import { createClient, type HelixClient } from "./client.js";
+import { saveInstrumentation, clearInstrumentation, readInstrumentation, type InstrumentStep } from "./checkpoint.js";
+import { ApiError, createClient, type HelixClient } from "./client.js";
 import { writeConfig, type GrowConfig } from "./config.js";
 import { installRoot, launchOpenCode, type SpawnCommand } from "./init.js";
 import type { IO } from "./output.js";
@@ -11,12 +12,14 @@ import {
   completePlan,
   planBrief,
   planScope,
+  readApprovedPlan,
   readModelPlan,
   renderPlan,
+  writePlan,
   type InstrumentationPlan,
   type ModelPlan,
 } from "./plan.js";
-import { readJourney, type JourneyRead } from "./rhumb.js";
+import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import type { ProjectMatch, WhoAmI } from "./session.js";
 import { LoggedError, beginRun, toolLog } from "./tui.js";
 
@@ -25,7 +28,9 @@ export type Prepared = {
   config: GrowConfig;
   client: HelixClient;
   plan: InstrumentationPlan;
-  journey: JourneyRead;
+  journey: JourneyRead | null;
+  completed: InstrumentStep[];
+  resumed: boolean;
 };
 
 export async function prepareSetup(input: {
@@ -52,8 +57,31 @@ export async function prepareSetup(input: {
       "No project has Product DNA complete. Finish Product DNA in Helix, then run grow init again.",
     );
   }
-  const selected = await selectProject(input.io, input.flags, input.config, ready);
-  if (typeof selected === "number") return { exitCode: selected };
+  const hintedDir = installRoot(input.flags.installDir, input.cwd);
+  const linkedPlan = readApprovedPlan(hintedDir);
+  const linked = linkedPlan
+    ? ready.find((match) => match.project.id === linkedPlan.projectId)
+    : undefined;
+
+  let selected: ProjectMatch;
+  let dir: string;
+  if (linked) {
+    selected = linked;
+    dir = hintedDir;
+  } else {
+    const chosen = await selectProject(input.io, input.flags, input.config, ready);
+    if (typeof chosen === "number") return { exitCode: chosen };
+    selected = chosen;
+    const confirmed = await confirmRepo(
+      input.io,
+      input.flags,
+      selected.project.name,
+      input.flags.installDir,
+      input.cwd,
+    );
+    if (typeof confirmed === "number") return { exitCode: confirmed };
+    dir = confirmed;
+  }
 
   const config: GrowConfig = {
     ...input.config,
@@ -69,11 +97,21 @@ export async function prepareSetup(input: {
     fetchImpl: input.fetchImpl,
   });
 
-  const dir = await confirmRepo(input.io, input.flags, selected.project.name, input.flags.installDir, input.cwd);
-  if (typeof dir === "number") return { exitCode: dir };
-
   if (input.requireOpenCode && !(await input.lookupBin("opencode"))) {
     throw new Error("opencode is not on PATH.");
+  }
+
+  const saved = readApprovedPlan(dir);
+  if (saved && saved.projectId === selected.project.id) {
+    const resumed = await resumePlan({
+      io: input.io,
+      quiet,
+      client,
+      dir,
+      projectId: selected.project.id,
+      plan: saved,
+    });
+    return { dir, config, client, ...resumed };
   }
 
   const dna = asRecord(await client.get(`/projects/${selected.project.id}/product-dna`));
@@ -142,10 +180,66 @@ export async function prepareSetup(input: {
     const answer = (await ask(input.io, "Approve this plan? ")).toLowerCase();
     if (answer !== "yes" && answer !== "y") {
       fs.rmSync(path.join(dir, PLAN_FILE), { force: true });
+      clearInstrumentation(dir);
       return stop(input.io, quiet, "The plan was not approved.");
     }
   }
-  return { dir, config, client, plan, journey };
+  writePlan(dir, plan);
+  const completed: InstrumentStep[] = ["plan"];
+  saveInstrumentation(dir, { projectId: selected.project.id, completed, journey });
+  return { dir, config, client, plan, journey, completed, resumed: false };
+}
+
+async function resumePlan(input: {
+  io: IO;
+  quiet: boolean;
+  client: HelixClient;
+  dir: string;
+  projectId: string;
+  plan: InstrumentationPlan;
+}): Promise<{ plan: InstrumentationPlan; journey: JourneyRead | null; completed: InstrumentStep[]; resumed: boolean }> {
+  const stored = readInstrumentation(input.dir, input.projectId);
+  let completed: InstrumentStep[] = stored ? [...stored.completed] : ["plan"];
+  if (!completed.includes("plan")) completed = ["plan", ...completed];
+  let journey = stored?.journey ?? null;
+  if (!journey && completed.includes("journey")) {
+    completed = completed.filter((step) => step !== "journey");
+  }
+  if (!journey) {
+    journey = await loadStoredJourney(input.client, input.projectId);
+    if (journey && !completed.includes("journey")) completed = [...completed, "journey"];
+  }
+  saveInstrumentation(input.dir, { projectId: input.projectId, completed, journey });
+  if (!input.quiet) {
+    input.io.stdout(`Resuming the approved plan for ${input.plan.projectName} in ${input.dir}.\n`);
+  }
+  const view = beginRun(input.io, {
+    title: "Planning",
+    steps: [
+      { id: "map", label: "Mapping routes" },
+      { id: "draft", label: "Drafting the plan" },
+    ],
+    json: input.quiet,
+    tty: input.io.tty,
+  });
+  view.skip("map", "Already approved");
+  view.skip("draft", "Already approved");
+  return { plan: input.plan, journey, completed, resumed: true };
+}
+
+async function loadStoredJourney(client: HelixClient, projectId: string): Promise<JourneyRead | null> {
+  let body: unknown;
+  try {
+    body = await client.get(`/projects/${projectId}/journeys`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`The saved journey map could not be read. ${message}`);
+  }
+  if (!body || typeof body !== "object") return null;
+  const document = (body as { document?: unknown }).document;
+  if (!document || typeof document !== "object") return null;
+  return { document, brief: summarizeJourney(JSON.stringify(document)) };
 }
 
 async function draftPlan(input: {
