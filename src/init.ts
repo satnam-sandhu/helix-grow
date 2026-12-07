@@ -8,7 +8,7 @@ export const SDK_PACKAGE = "@helix/cauldron";
 export const SDK_SPEC = "file:.helix/cauldron";
 export const ENV_FILE = ".env.local";
 
-export type SpawnResult = { code: number; stdout?: string };
+export type SpawnResult = { code: number; stdout?: string; stderr?: string };
 
 export type SpawnCommand = (
   command: string,
@@ -184,17 +184,38 @@ export function writePackageDependency(targetDir: string): boolean {
   return next.changed || !fs.existsSync(path.join(targetDir, "node_modules", SDK_PACKAGE));
 }
 
-export async function defaultSpawn(
+export async function captureSpawn(
   command: string,
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
 ): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: "inherit" });
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdout.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    });
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? 1 }));
+    child.on("close", (code) =>
+      resolve({
+        code: code ?? 1,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+      }),
+    );
   });
 }
+
+/** Child processes stay off the terminal. The step checklist is the UI. */
+export const defaultSpawn = captureSpawn;
 
 export async function launchOpenCode(input: {
   cwd: string;
@@ -204,7 +225,7 @@ export async function launchOpenCode(input: {
   token: string;
   prompt: string;
   spawnCommand?: SpawnCommand;
-}): Promise<number> {
+}): Promise<SpawnResult> {
   const run = input.spawnCommand ?? defaultSpawn;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-grow-"));
   const configFile = path.join(dir, "opencode.json");
@@ -217,12 +238,11 @@ export async function launchOpenCode(input: {
     OPENCODE_CONFIG: configFile,
   };
   try {
-    const result = await run(
+    return await run(
       "opencode",
       ["run", "--standalone", "--auto", "--model", `anthropic/${input.model}`, input.prompt],
       { cwd: input.cwd, env },
     );
-    return result.code;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

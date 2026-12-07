@@ -1,6 +1,8 @@
 export type IO = {
   stdout(text: string): void;
   stderr(text: string): void;
+  /** True when stdout is a terminal and the checklist can redraw in place. */
+  tty?: boolean;
   prompt?(question: string): Promise<string>;
 };
 
@@ -12,6 +14,7 @@ export function consoleIO(): IO {
     stderr(text) {
       process.stderr.write(text);
     },
+    tty: Boolean(process.stdout.isTTY),
   };
 }
 

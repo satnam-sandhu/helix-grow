@@ -19,7 +19,7 @@ Checks
   grow doctor
 
 Install
-  grow init [--install-dir <path>]  Rhumb maps routes, then OpenCode adds @helix/cauldron
+  grow init [--install-dir <path>]  Map routes, then add one @helix/cauldron track call
 
 Later
   grow plan                         Phase 1 — approve the install plan
@@ -30,12 +30,15 @@ Later
   grow implement [id]
 
 Flags
-  --json            Machine-readable stdout
+  --json            Machine-readable stdout, no step checklist
+  --verbose         After a step, print the tool log that is hidden by default
   --yes             Reserved for later confirmation prompts
   --api-url <url>   Helix engine (default http://localhost:8000, or HELIX_API_URL)
   --install-dir     Repository OpenCode edits (default: the current directory)
   --help            Show this help
   --version         Print ${VERSION}
+
+grow init prints one line per step. Rhumb, the package install, and OpenCode stay quiet.
 
 grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.

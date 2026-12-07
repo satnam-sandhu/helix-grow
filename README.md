@@ -19,4 +19,10 @@ node dist/index.js doctor
 
 `grow login` opens a browser to the Helix engine. Sign in with Google or GitHub, approve Helix Grow, and the terminal continues when the browser redirects to `127.0.0.1`. The session is stored in `~/.helix/grow.json` (mode 600). `--token` remains a script fallback that stores the dashboard `access_token` cookie.
 
-`grow init`, `grow plan`, `grow status`, and `grow exp` exit 2 until those phases exist.
+`grow plan`, `grow status`, and `grow exp` exit 2 until those phases exist. `grow init` installs the Cauldron SDK in the current repository.
+
+## Terminal
+
+Multi-step commands share one checklist, implemented in `src/tui.ts`. New commands call `beginRun` and follow that file's rules.
+
+The person running the command sees named steps, not the tools doing the work. Rhumb, the package manager, and OpenCode do not stream to the terminal. A failed step prints the last few lines of that tool. `--verbose` prints a longer tail after the step. `--json` prints no steps. Do not inherit a child process's stdio.

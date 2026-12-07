@@ -33,6 +33,7 @@ import {
 import { emit, type IO, consoleIO } from "./output.js";
 import { readJourney } from "./rhumb.js";
 import { phaseNotice } from "./phase.js";
+import { beginRun, errorLog, LoggedError, toolLog } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
 
 const execFileAsync = promisify(execFile);
@@ -429,6 +430,17 @@ async function doctor(
   return required.length === 0 ? 0 : 1;
 }
 
+const INIT_STEPS = [
+  { id: "check", label: "Checking your project" },
+  { id: "map", label: "Mapping routes" },
+  { id: "save", label: "Saving the route map" },
+  { id: "analytics", label: "Setting up analytics" },
+  { id: "sdk", label: "Adding the SDK" },
+  { id: "install", label: "Installing packages" },
+  { id: "track", label: "Adding a track call" },
+  { id: "finish", label: "Finishing" },
+];
+
 async function init(
   io: IO,
   flags: GlobalFlags,
@@ -437,72 +449,112 @@ async function init(
   env: NodeJS.ProcessEnv,
   options: RunOptions,
 ): Promise<number> {
-  if (!config.accessToken) {
-    throw new Error("Not logged in. Run grow login.");
-  }
-  if (!config.projectId) {
-    throw new Error("No project selected. Run grow project use <id>.");
-  }
+  const view = beginRun(io, {
+    title: "grow init",
+    steps: INIT_STEPS,
+    json: flags.json,
+    verbose: flags.verbose,
+    tty: io.tty,
+  });
+  const stop = (step: string, err: unknown): number => {
+    const message = err instanceof Error ? err.message : String(err);
+    view.fail(step, message, errorLog(err));
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    return 1;
+  };
+
+  view.start("check");
+  if (!config.accessToken) return stop("check", new Error("Not logged in. Run grow login."));
+  if (!config.projectId) return stop("check", new Error("No project selected. Run grow project use <id>."));
   const lookup = options.lookupBin ?? whichBin;
-  const bin = await lookup("opencode");
-  if (!bin) {
-    throw new Error("opencode is not on PATH.");
-  }
-  const rhumb = await lookup("rhumb");
-  if (!rhumb) {
-    throw new Error("rhumb is not on PATH.");
-  }
+  if (!(await lookup("opencode"))) return stop("check", new Error("opencode is not on PATH."));
+  if (!(await lookup("rhumb"))) return stop("check", new Error("rhumb is not on PATH."));
+  view.done("check");
+
   const dir = installRoot(flags.installDir, process.cwd());
   const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
-  // Rhumb's map is stdout. defaultSpawn inherits the terminal and keeps no bytes,
-  // so the journey read uses the capturing spawn unless a test supplied one.
-  const journey = await readJourney({
-    cwd: dir,
-    env,
-    spawnCommand: options.spawnCommand,
-  });
+  view.start("map");
+  let journey;
+  try {
+    journey = await readJourney({ cwd: dir, env, spawnCommand: options.spawnCommand });
+  } catch (err) {
+    return stop("map", err);
+  }
+  view.done("map");
+
   const projectId = config.projectId;
+  view.start("save");
   try {
     await client.post(`/projects/${projectId}/journeys`, {
       source: "init",
       document: journey.document,
     });
   } catch (err) {
-    if (err instanceof ApiError) {
-      throw new Error("The journey map was not saved.");
-    }
-    throw err;
+    if (err instanceof ApiError) return stop("save", new Error("The journey map was not saved."));
+    return stop("save", err);
   }
-  await client.post(`/projects/${projectId}/cauldron/stream`, {});
-  const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
-  const gateway = asRecord(
-    await client.post(`/projects/${projectId}/grow/gateway-token`, { purpose: "init" }),
-  );
-  const secret = requiredField(key, "secret");
-  const ingestUrl = requiredField(key, "ingest_url");
-  const token = requiredField(gateway, "token");
-  const runId = requiredField(gateway, "run_id");
-  const baseUrl = requiredField(gateway, "base_url");
-  const model = requiredField(gateway, "model");
-  let code = 1;
-  let failure: Error | null = null;
+  view.done("save");
+
+  view.start("analytics");
+  let secret: string;
+  let ingestUrl: string;
+  let token: string;
+  let runId: string;
+  let baseUrl: string;
+  let model: string;
   try {
-    copySdk(dir, options.sdkDir ?? vendorDir());
-    const shouldInstall = writePackageDependency(dir);
+    await client.post(`/projects/${projectId}/cauldron/stream`, {});
+    const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
+    const gateway = asRecord(
+      await client.post(`/projects/${projectId}/grow/gateway-token`, { purpose: "init" }),
+    );
+    secret = requiredField(key, "secret");
+    ingestUrl = requiredField(key, "ingest_url");
+    token = requiredField(gateway, "token");
+    runId = requiredField(gateway, "run_id");
+    baseUrl = requiredField(gateway, "base_url");
+    model = requiredField(gateway, "model");
+    view.redact(secret, token);
+  } catch (err) {
+    return stop("analytics", err);
+  }
+  view.done("analytics", "Tracking key ready");
+
+  let code = 0;
+  let framework = "node";
+  let failure: LoggedError | null = null;
+  let stage: "sdk" | "install" | "track" = "sdk";
+  try {
+    view.start("sdk");
     const pkgPath = path.join(dir, "package.json");
     const pkg = fs.existsSync(pkgPath)
       ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
       : null;
-    const framework = detectFramework(pkg);
+    framework = detectFramework(pkg);
+    copySdk(dir, options.sdkDir ?? vendorDir());
+    const shouldInstall = writePackageDependency(dir);
     writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
+    view.done("sdk", frameworkName(framework));
+
     if (shouldInstall) {
+      stage = "install";
+      view.start("install");
       const install = await selectInstaller(dir, lookup);
       const installed = await spawnCommand(install.command, install.args, { cwd: dir, env });
       if (installed.code !== 0) {
-        throw new Error(`${install.command} install failed before OpenCode could add the SDK.`);
+        throw new LoggedError(
+          `${install.command} install failed before OpenCode could add the SDK.`,
+          toolLog(installed),
+        );
       }
+      view.done("install", install.command);
+    } else {
+      view.skip("install", "Already installed");
     }
-    code = await launchOpenCode({
+
+    stage = "track";
+    view.start("track");
+    const launched = await launchOpenCode({
       cwd: dir,
       env,
       baseUrl,
@@ -511,22 +563,44 @@ async function init(
       prompt: installBrief({ framework, ingestUrl, journey: journey.brief }),
       spawnCommand,
     });
+    code = launched.code;
+    if (code !== 0) {
+      view.fail("track", `OpenCode exited ${code}.`, toolLog(launched));
+    } else {
+      view.done("track");
+    }
   } catch (err) {
-    failure = err instanceof Error ? err : new Error(String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    const log = err instanceof LoggedError ? err.log : (errorLog(err) ?? "");
+    failure = new LoggedError(message, log);
+    view.fail(stage, failure.message, failure.log);
   }
+
+  view.start("finish");
   const expireError = await expireRun(client, projectId, runId);
-  if (failure) {
-    throw expireError ? new Error(`${failure.message} ${expireError}`) : failure;
-  }
-  if (expireError) {
-    throw new Error(`OpenCode finished. ${expireError}`);
+  if (expireError) view.fail("finish", expireError);
+  else view.done("finish");
+
+  if (failure || expireError) {
+    const message = [failure?.message, expireError].filter((part): part is string => Boolean(part)).join(" ");
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    return 1;
   }
   const text =
     code === 0
       ? `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
       : `OpenCode exited ${code}.`;
-  emit(io, flags.json, { ok: code === 0, projectId, ingestUrl, envFile: ENV_FILE }, text);
+  if (flags.json || code === 0) {
+    emit(io, flags.json, { ok: code === 0, projectId, ingestUrl, envFile: ENV_FILE }, code === 0 ? `\n${text}` : text);
+  }
   return code;
+}
+
+function frameworkName(framework: string): string {
+  if (framework === "expo") return "Expo";
+  if (framework === "next") return "Next.js";
+  if (framework === "vite") return "Vite";
+  return "Node";
 }
 
 async function expireRun(

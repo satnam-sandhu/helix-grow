@@ -3,6 +3,7 @@ export type GlobalFlags = {
   yes: boolean;
   help: boolean;
   version: boolean;
+  verbose: boolean;
   apiUrl?: string;
   installDir?: string;
 };
@@ -30,6 +31,7 @@ const EMPTY_FLAGS: GlobalFlags = {
   yes: false,
   help: false,
   version: false,
+  verbose: false,
 };
 
 function takeValue(argv: string[], index: number, name: string): string {
@@ -65,6 +67,10 @@ export function parseArgs(argv: string[]): Parsed {
     }
     if (arg === "--version" || arg === "-v") {
       flags.version = true;
+      continue;
+    }
+    if (arg === "--verbose") {
+      flags.verbose = true;
       continue;
     }
     if (arg === "--api-url") {

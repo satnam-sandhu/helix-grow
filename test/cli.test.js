@@ -33,7 +33,9 @@ test("init refuses to run without a session", async () => {
     lookupBin: async () => "/usr/bin/opencode",
   });
   assert.equal(code, 1);
-  assert.match(io.err.join(""), /grow login/);
+  assert.match(io.out.join(""), /Checking your project/);
+  assert.match(io.out.join(""), /grow login/);
+  assert.equal(io.err.join(""), "");
 });
 
 test("init refuses to mint a token when rhumb is missing", async () => {
@@ -62,7 +64,9 @@ test("init refuses to mint a token when rhumb is missing", async () => {
     spawnCommand: async () => ({ code: 0 }),
   });
   assert.equal(code, 1);
-  assert.match(io.err.join(""), /rhumb is not on PATH/);
+  assert.match(io.out.join(""), /rhumb is not on PATH/);
+  assert.doesNotMatch(io.out.join(""), /Mapping routes/);
+  assert.equal(io.err.join(""), "");
   assert.deepEqual(calls, []);
 });
 
@@ -112,7 +116,8 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     }
     spawned.push(record);
     if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
-    return { code: 0 };
+    if (command === "opencode") return { code: 0, stdout: "OPENCODE TRACE hx_live_testkey\n" };
+    return { code: 0, stdout: "npm http fetch log\n" };
   };
 
   const io = capture();
@@ -159,8 +164,13 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.doesNotMatch(spawned[2].args.join("\n"), /hx_run|hx_live/);
   assert.equal(fs.existsSync(spawned[2].configPath), false);
   const output = io.out.join("");
+  assert.doesNotMatch(output, /grow init/);
+  assert.doesNotMatch(output, /OPENCODE TRACE/);
+  assert.doesNotMatch(output, /npm http fetch/);
   assert.doesNotMatch(output, /hx_live_testkey/);
   assert.doesNotMatch(output, /hx_run_testtoken/);
+  assert.equal(io.err.join(""), "");
+  assert.equal(JSON.parse(output).ok, true);
   const uploaded = seen.find((call) => call.href.endsWith("/journeys"));
   assert.deepEqual(JSON.parse(uploaded.body), { source: "init", document: JSON.parse(journeyStdout()) });
   assert.ok(seen.indexOf(uploaded) < seen.findIndex((call) => call.href.endsWith("/cauldron/stream")));
@@ -204,6 +214,26 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
     sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
   });
   assert.equal(code, 0);
+  const text = io.out.join("");
+  const labels = [
+    "Checking your project",
+    "Mapping routes",
+    "Saving the route map",
+    "Setting up analytics",
+    "Adding the SDK",
+    "Installing packages",
+    "Adding a track call",
+    "Finishing",
+  ];
+  let at = -1;
+  for (const label of labels) {
+    const next = text.indexOf(`✓  ${label}`, at + 1);
+    assert.ok(next > at, label);
+    at = next;
+  }
+  assert.match(text, /OpenCode finished/);
+  assert.doesNotMatch(text, /hx_live_testkey/);
+  assert.equal(io.err.join(""), "");
   const envText = fs.readFileSync(path.join(root, ".env.local"), "utf8");
   assert.match(envText, /EXPO_PUBLIC_CAULDRON_KEY=hx_live_testkey/);
   assert.match(envText, /EXPO_PUBLIC_CAULDRON_HOST=http:\/\/ingest.test/);
@@ -281,7 +311,9 @@ test("init stops when the lockfile's package manager is missing", async () => {
     sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
   });
   assert.equal(code, 1);
-  assert.match(io.err.join(""), /pnpm is not on PATH/);
+  assert.match(io.out.join(""), /pnpm is not on PATH/);
+  assert.match(io.out.join(""), /✗  Installing packages/);
+  assert.doesNotMatch(io.out.join(""), /Adding a track call/);
   assert.deepEqual(spawned.map((call) => call.command), ["rhumb"]);
   assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /VITE_CAULDRON_KEY=hx_live_testkey/);
   assert.ok(initFetch.calls.some((href) => href.endsWith("/grow/gateway-token/run_1/expire")));
@@ -364,11 +396,56 @@ test("init does not mint a run token when the journey map is refused", async () 
     sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
   });
   assert.equal(code, 1);
-  assert.match(io.err.join(""), /The journey map was not saved/);
+  assert.match(io.out.join(""), /The journey map was not saved/);
+  assert.match(io.out.join(""), /✗  Saving the route map/);
+  assert.equal(io.err.join(""), "");
   assert.ok(calls.some((href) => href.endsWith("/journeys")));
   assert.equal(calls.some((href) => href.includes("/grow/gateway-token")), false);
   assert.equal(calls.some((href) => href.endsWith("/cauldron/stream")), false);
   assert.equal(fs.existsSync(path.join(root, ".env.local")), false);
+});
+
+test("init hides the OpenCode stream and shows the failing step", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-quiet-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const log = Array.from({ length: 20 }, (_, index) => `trace-line-${index}`).join("\n");
+  initFetch.calls = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: initFetch,
+    lookupBin: async () => "/usr/bin/opencode",
+    spawnCommand: async (command) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode") return { code: 4, stdout: `${log}\nhx_run_testtoken\n` };
+      return { code: 0, stdout: "added 1 package\n" };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+  const text = io.out.join("");
+  assert.equal(code, 4);
+  assert.match(text, /✗  Adding a track call/);
+  assert.match(text, /OpenCode exited 4/);
+  assert.match(text, /trace-line-19/);
+  assert.doesNotMatch(text, /trace-line-0/);
+  assert.doesNotMatch(text, /added 1 package/);
+  assert.doesNotMatch(text, /hx_run_testtoken/);
+  assert.match(text, /\[redacted\]/);
+  assert.doesNotMatch(text, /OpenCode finished/);
+  assert.equal(io.err.join(""), "");
+  assert.ok(initFetch.calls.some((href) => href.endsWith("/grow/gateway-token/run_1/expire")));
 });
 
 function json(body, status = 200) {

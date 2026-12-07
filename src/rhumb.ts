@@ -1,6 +1,5 @@
-import { spawn } from "node:child_process";
-
-import type { SpawnCommand, SpawnResult } from "./init.js";
+import { captureSpawn, type SpawnCommand } from "./init.js";
+import { LoggedError, toolLog } from "./tui.js";
 
 const MAX_PROJECTS = 3;
 const MAX_ENDS = 12;
@@ -35,11 +34,17 @@ export async function readJourney(input: {
     cwd: input.cwd,
     env: input.env,
   });
-  if (result.code !== 0) {
-    throw new Error("rhumb failed before OpenCode could add the SDK.");
-  }
   const stdout = result.stdout ?? "";
-  const brief = summarizeJourney(stdout);
+  if (result.code !== 0) {
+    throw new LoggedError("rhumb failed before OpenCode could add the SDK.", toolLog(result));
+  }
+  let brief: string;
+  try {
+    brief = summarizeJourney(stdout);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new LoggedError(message, stdout);
+  }
   return { document: JSON.parse(stdout), brief };
 }
 
@@ -102,24 +107,4 @@ function pathLists(value: unknown): string[][] {
   return value.filter(
     (steps): steps is string[] => Array.isArray(steps) && steps.every((step) => typeof step === "string"),
   );
-}
-
-async function captureSpawn(
-  command: string,
-  args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
-): Promise<SpawnResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    let stdout = "";
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdout += chunk;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout }));
-  });
 }
