@@ -92,8 +92,8 @@ test("init starts sign-in when there is no session", async () => {
   assert.match(io.err.join(""), /sign-in/);
 });
 
-test("init refuses to mint a token when rhumb is missing", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-norhumb-"));
+test("plan drafts from source when rhumb fails", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-norhumb-"));
   const file = path.join(root, "grow.json");
   fs.writeFileSync(
     file,
@@ -104,27 +104,52 @@ test("init refuses to mint a token when rhumb is missing", async () => {
       projectId: "proj_1",
     }),
   );
-  const calls = [];
+  let prompt = "";
   const io = capture();
-  const code = await run(["init", "--install-dir", root], {
+  const code = await run(["plan", "--install-dir", root, "--yes", "--json"], {
     io: io.io,
     configFile: file,
     env: {},
     fetchImpl: async (url) => {
       const href = String(url);
-      calls.push(href);
       if (href.endsWith("/auth/me")) return json(mePayload());
       if (href.endsWith("/product-dna")) return json(dnaPayload());
-      return new Response("nope", { status: 500 });
+      if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
+        return json({
+          run_id: "run_1",
+          token: "hx_run_testtoken",
+          base_url: "http://localhost:8000/grow/proxy/v1",
+          model: "claude-sonnet-4-6",
+        });
+      }
+      return new Response("nope", { status: 404 });
     },
     lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
-    spawnCommand: async () => ({ code: 0 }),
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") {
+        return { code: 1, stderr: "Error: No frontend projects detected in the given path.\n" };
+      }
+      if (command === "opencode" && planPrompt(args)) {
+        prompt = String(args.at(-1));
+        writeDraft(options.cwd, {
+          summary: "Read from source.",
+          ahaEnds: ["/doc/:id"],
+          events: [{ name: "edited_page", route: "/doc/:id", why: "The user edits the current page." }],
+        });
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
     prompt: approve,
   });
-  assert.equal(code, 1);
-  assert.match(io.err.join(""), /rhumb is not on PATH/);
-  assert.ok(calls.some((href) => href.endsWith("/auth/me")));
-  assert.equal(calls.some((href) => href.endsWith("/cauldron/stream")), false);
+  assert.equal(code, 0);
+  assert.match(prompt, /did not return a journey map/);
+  assert.match(prompt, /Read the source/);
+  const body = JSON.parse(io.out.join(""));
+  assert.deepEqual(
+    body.events.map((event) => event.route),
+    ["/doc/:id"],
+  );
 });
 
 test("init writes the SDK env and starts OpenCode without showing secrets", async () => {

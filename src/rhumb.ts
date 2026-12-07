@@ -1,5 +1,4 @@
 import { captureSpawn, type SpawnCommand } from "./init.js";
-import { LoggedError, toolLog } from "./tui.js";
 
 const MAX_PROJECTS = 3;
 const MAX_ENDS = 12;
@@ -30,22 +29,49 @@ export async function readJourney(input: {
   spawnCommand?: SpawnCommand;
 }): Promise<JourneyRead> {
   const run = input.spawnCommand ?? captureSpawn;
-  const result = await run("rhumb", [input.cwd, "--journey"], {
-    cwd: input.cwd,
-    env: input.env,
-  });
-  const stdout = result.stdout ?? "";
-  if (result.code !== 0) {
-    throw new LoggedError("rhumb failed before OpenCode could add the SDK.", toolLog(result));
-  }
-  let brief: string;
+  let result;
   try {
-    brief = summarizeJourney(stdout);
+    result = await run("rhumb", [input.cwd, "--journey"], {
+      cwd: input.cwd,
+      env: input.env,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new LoggedError(message, stdout);
+    return missed(message, "");
   }
-  return { document: JSON.parse(stdout), brief };
+  const stdout = result.stdout ?? "";
+  if (result.code !== 0) {
+    return missed(result.stderr, result.stdout);
+  }
+  try {
+    return { document: JSON.parse(stdout), brief: summarizeJourney(stdout) };
+  } catch {
+    return missed(result.stderr, stdout);
+  }
+}
+
+function missed(stderr: string | undefined, stdout: string | undefined): JourneyRead {
+  const detail = lastLine(stderr) || lastLine(stdout);
+  return {
+    document: { projects: [] },
+    brief: [
+      "Rhumb did not return a journey map.",
+      detail ? `Rhumb said: ${detail}` : "",
+      "Read the source and name the user actions that reach the aha moment.",
+    ]
+      .filter((line) => line.length > 0)
+      .join("\n"),
+  };
+}
+
+function lastLine(text: string | undefined): string {
+  const line = (text ?? "")
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .at(-1);
+  if (!line) return "";
+  return line.length > 240 ? `${line.slice(0, 240)}…` : line;
 }
 
 export function summarizeJourney(stdout: string): string {
@@ -65,7 +91,9 @@ export function summarizeJourney(stdout: string): string {
   }
   const lines = [
     "Rhumb journey map. Each bullet is one end and the journeys that reach it.",
-    "Do not invent a route that is absent from this map. A gap is unresolved, so do not treat it as a path.",
+    "Use these routes. They are already known, so do not re-read those files just to rediscover the path.",
+    "The map can be incomplete. Read the source for journeys it does not contain, especially the aha moment.",
+    "A gap is unresolved, so do not treat it as a path. Read the file it names.",
     "The same map is the input for experiment placement later.",
   ];
   const shown = projects.slice(0, MAX_PROJECTS);

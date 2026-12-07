@@ -57,12 +57,56 @@ test("full keeps every journey even when the model names one end", () => {
   assert.equal(plan.scope, "full");
   assert.deepEqual(
     plan.events.map((event) => event.route),
-    ["/", "/chat", "/login", "/settings"],
+    ["/", "/chat", "/settings", "/login"],
   );
-  assert.equal(plan.events[3].name, "opened_settings");
+  assert.equal(plan.events.find((event) => event.route === "/settings").name, "opened_settings");
+  assert.equal(plan.events.find((event) => event.route === "/login").name, "login");
 });
 
-test("core stops when OpenCode does not name an end from the map", () => {
+test("a route the map missed stays on the plan", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Outline",
+    answers: { aha_moment: "edits the current page" },
+    journey,
+    model: {
+      summary: "The map only has the landing path.",
+      ahaEnds: ["/chat"],
+      events: [
+        { name: "opened_app", route: "/", why: "The path starts here." },
+        { name: "saw_answer", route: "/chat", why: "The user sees the answer." },
+        { name: "edited_page", route: "/doc/:id", why: "The user edits the current page." },
+      ],
+    },
+  });
+  assert.deepEqual(
+    plan.events.map((event) => event.route),
+    ["/", "/chat", "/doc/:id", "/login"],
+  );
+  assert.equal(plan.events.find((event) => event.route === "/doc/:id").why, "The user edits the current page.");
+});
+
+test("core keeps the model's events when the aha end is not on the map", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Outline",
+    answers: { aha_moment: "edits the current page" },
+    journey,
+    model: {
+      summary: "Rhumb did not extract the editor.",
+      ahaEnds: ["/doc/:id"],
+      events: [{ name: "edited_page", route: "/doc/:id", why: "The user edits the current page." }],
+    },
+  });
+  assert.deepEqual(
+    plan.events.map((event) => event.route),
+    ["/doc/:id"],
+  );
+});
+
+test("an empty model still fails", () => {
   assert.throws(
     () =>
       completePlan({
@@ -73,7 +117,7 @@ test("core stops when OpenCode does not name an end from the map", () => {
         journey,
         model: { summary: "unsure", ahaEnds: ["/missing"], events: [] },
       }),
-    /could not tell which journeys reach the aha moment/,
+    /did not name any events/,
   );
 });
 
@@ -93,4 +137,6 @@ test("the plan prompt asks OpenCode to cover journeys, not a letter match", () =
     planFile: ".helix/grow-plan.json",
   });
   assert.match(full, /every journey in the map/);
+  assert.match(core, /only find in the source/);
+  assert.match(full, /map missed/);
 });

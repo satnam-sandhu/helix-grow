@@ -48,21 +48,24 @@ export function planBrief(input: {
           "Scope is core instrumentation.",
           "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
           "A journey is one inbound path to an end.",
-          "Name every journey that reaches the aha moment. Cover every step on those paths.",
+          "Name every journey that reaches the aha moment, including journeys you only find in the source. Cover every step on those paths.",
           "Leave out journeys that do not reach the aha moment.",
         ]
       : [
           "Scope is full instrumentation.",
           "A journey is one inbound path to an end.",
-          "Name every journey in the map. Cover every step on those paths.",
+          "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
         ];
   return [
     "Write an instrumentation plan for this repository.",
     "Do not edit application source, package.json, lockfiles, or env files.",
     `Write only ${input.planFile}.`,
     'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"..."}]}',
-    "ahaEnds are route keys from the journey map that are the aha moment.",
-    "events name the track call for a route and why a user reaches it. Use only routes that appear on the map. When the map is empty, read the source and name the real user actions.",
+    "ahaEnds are the routes that are the aha moment. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
+    "events name the track call for a route and why a user reaches it.",
+    "The Rhumb map is a head start. Cover every route it lists so you do not re-read those files.",
+    "Also read the source for journeys the map does not contain, especially the path to the aha moment.",
+    "When the map is empty or Rhumb failed, read the source and name the real user actions.",
     ...scope,
     "",
     "Product DNA",
@@ -99,7 +102,7 @@ export function completePlan(input: {
   const scope = planScope(input.planTier);
   const paths = journeyPaths(input.journey);
   const summary = typeof input.model.summary === "string" ? input.model.summary.trim() : "";
-  const events = paths.length === 0 ? eventsFromModel(input.model) : eventsForScope(scope, paths, input.model);
+  const events = mergeEvents(scope, paths, input.model);
   if (events.length === 0) {
     throw new Error("OpenCode did not name any events.");
   }
@@ -153,17 +156,53 @@ export function writePlan(dir: string, plan: InstrumentationPlan): string {
   return file;
 }
 
-function eventsForScope(scope: "core" | "full", paths: JourneyPath[], model: ModelPlan): PlanEvent[] {
-  const selected = scope === "full" ? paths : pathsToAha(paths, model.ahaEnds ?? []);
-  return eventsForPaths(selected, model, scope);
+function mergeEvents(scope: "core" | "full", paths: JourneyPath[], model: ModelPlan): PlanEvent[] {
+  const fromModel = eventsFromModel(model);
+  const inScope = inScopePaths(scope, paths, model.ahaEnds ?? []);
+  const onMap = new Set(paths.flatMap((item) => item.steps));
+  const onScope = new Set(inScope.flatMap((item) => item.steps));
+  const fromMap = inScope.length === 0 ? [] : eventsForPaths(inScope, model, scope);
+  const journeyByRoute = new Map(fromMap.map((event) => [event.route, event.journey]));
+  const used = new Set<string>();
+  const covered = new Set<string>();
+  const out: PlanEvent[] = [];
+  for (const event of fromModel) {
+    if (!keepModelEvent(scope, event.route, onMap, onScope, inScope.length > 0)) continue;
+    covered.add(event.route);
+    out.push({
+      ...event,
+      name: uniqueName(event.name, used),
+      journey: journeyByRoute.get(event.route) ?? event.journey,
+    });
+  }
+  for (const event of fromMap) {
+    if (covered.has(event.route)) continue;
+    covered.add(event.route);
+    out.push({ ...event, name: uniqueName(event.name, used) });
+  }
+  return out;
+}
+
+function keepModelEvent(
+  scope: "core" | "full",
+  route: string,
+  onMap: Set<string>,
+  onScope: Set<string>,
+  scopeKnown: boolean,
+): boolean {
+  if (scope === "full" || !scopeKnown || !onMap.has(route)) return true;
+  return onScope.has(route);
+}
+
+function inScopePaths(scope: "core" | "full", paths: JourneyPath[], declared: string[]): JourneyPath[] {
+  if (scope === "full") return paths;
+  return pathsToAha(paths, declared);
 }
 
 function pathsToAha(paths: JourneyPath[], declared: string[]): JourneyPath[] {
   const ends = new Set(paths.map((item) => item.end));
   const matched = declared.map((end) => end.trim()).filter((end) => ends.has(end));
-  if (matched.length === 0) {
-    throw new Error("OpenCode could not tell which journeys reach the aha moment.");
-  }
+  if (matched.length === 0) return [];
   const wanted = new Set(matched);
   return paths.filter((item) => wanted.has(item.end));
 }

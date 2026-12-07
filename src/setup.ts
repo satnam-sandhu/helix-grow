@@ -75,9 +75,6 @@ export async function prepareSetup(input: {
   if (input.requireOpenCode && !(await input.lookupBin("opencode"))) {
     throw new Error("opencode is not on PATH.");
   }
-  if (!(await input.lookupBin("rhumb"))) {
-    throw new Error("rhumb is not on PATH.");
-  }
 
   const dna = asRecord(await client.get(`/projects/${selected.project.id}/product-dna`));
   if (dna.complete !== true) {
