@@ -1,11 +1,14 @@
 {
   "name": "@helix/grow",
   "version": "0.1.0",
-  "private": true,
   "description": "Helix Grow CLI. Login, project binding, and OpenCode install of @helix/cauldron.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/satnam-sandhu/helix-grow.git"
+  },
   "type": "module",
   "bin": {
-    "grow": "./dist/index.js"
+    "grow": "dist/index.js"
   },
   "files": [
     "dist",
