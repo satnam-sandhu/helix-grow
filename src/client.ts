@@ -14,6 +14,7 @@ export type HelixClient = {
   apiUrl: string;
   health(): Promise<{ status: string }>;
   whoami(): Promise<WhoAmI>;
+  get(path: string): Promise<unknown>;
   post(path: string, body: unknown): Promise<unknown>;
 };
 
@@ -68,6 +69,9 @@ export function createClient(options: {
     },
     async whoami() {
       return parseWhoAmI(await request("/auth/me", true));
+    },
+    get(path: string) {
+      return request(path, true);
     },
     post(path: string, body: unknown) {
       return request(path, true, body);

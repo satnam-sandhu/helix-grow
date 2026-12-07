@@ -133,12 +133,30 @@ export function opencodeConfig(baseUrl: string, model: string): Record<string, u
   };
 }
 
-export function installBrief(input: { framework: string; ingestUrl: string; journey: string }): string {
+export function installBrief(input: {
+  framework: string;
+  ingestUrl: string;
+  journey: string;
+  events?: { name: string; route: string; journey: string; why: string }[];
+}): string {
   const names = envNames(input.framework);
   const next =
     input.framework === "next"
       ? "This is a Next.js app. Add @helix/cauldron to transpilePackages if the bundler will not compile the local package.\n"
       : "";
+  const events = input.events ?? [];
+  const track =
+    events.length > 0
+      ? [
+          "Add one createClient().track call for each approved event. Do not invent events beyond this list.",
+          ...events.map(
+            (event, index) =>
+              `${index + 1}. ${event.name} on ${event.route || "a real user action"}. Journey: ${event.journey}. ${event.why}`,
+          ),
+        ]
+      : [
+          "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
+        ];
   return [
     "Install Helix Cauldron in this repository.",
     "The package @helix/cauldron is already on disk at .helix/cauldron and package.json depends on file:.helix/cauldron.",
@@ -146,7 +164,7 @@ export function installBrief(input: { framework: string; ingestUrl: string; jour
     `Call createClient once at startup with key: process.env.${names.key} and host: process.env.${names.host}.`,
     `${names.key} and ${names.host} are already in .env.local. Do not open, read, or edit .env, .env.local, or any other env file.`,
     "Do not rename these variables. Do not paste the key or the host into source. Do not write them into .env.example.",
-    "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
+    ...track,
     input.journey,
     `The ingest host for this project is ${input.ingestUrl}.`,
     next,

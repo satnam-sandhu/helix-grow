@@ -2,6 +2,7 @@ export type HelixProject = {
   id: string;
   name: string;
   status?: string;
+  productDnaComplete: boolean;
 };
 
 export type HelixOrg = {
@@ -77,6 +78,7 @@ function parseProject(value: unknown): HelixProject {
     id: requiredString(project.id, "project.id"),
     name: requiredString(project.name, "project.name"),
     status: typeof project.status === "string" ? project.status : undefined,
+    productDnaComplete: project.product_dna_complete === true,
   };
 }
 

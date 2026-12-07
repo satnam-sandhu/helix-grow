@@ -60,13 +60,13 @@ export function summarizeJourney(stdout: string): string {
     return [
       "Rhumb journey map: no extracted routes.",
       "React Router, TanStack Router, and Expo Router are the frameworks Rhumb extracts.",
-      "An empty map is not proof this app has no routes. Read the source and place the one track call on a real user action.",
+      "An empty map is not proof this app has no routes. Read the source and name the user actions that reach the aha moment.",
     ].join("\n");
   }
   const lines = [
-    "Rhumb journey map. Place the one track call on a user action that reaches one of these ends.",
+    "Rhumb journey map. Each bullet is one end and the journeys that reach it.",
     "Do not invent a route that is absent from this map. A gap is unresolved, so do not treat it as a path.",
-    "The same map is the input for experiment placement later. Do not add a second track call.",
+    "The same map is the input for experiment placement later.",
   ];
   const shown = projects.slice(0, MAX_PROJECTS);
   for (const project of shown) {

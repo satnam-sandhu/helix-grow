@@ -18,22 +18,15 @@ const EXPERIMENTS = [
   "The implement path ships Cauldron events. GrowthBook is not part of Phase 2.",
 ].join("\n");
 
-const PLAN = [
-  "grow plan is not built yet.",
-  "It will show the Cauldron SDK and starter-event plan for approval before OpenCode edits the repo.",
-].join("\n");
-
 const STATUS = [
   "grow status is not built yet.",
   "It will report the latest Grow run and pull request for the active project.",
 ].join("\n");
 
-export function phaseNotice(kind: "init" | "plan" | "status" | "experiments"): PhaseNotice {
+export function phaseNotice(kind: "init" | "status" | "experiments"): PhaseNotice {
   switch (kind) {
     case "init":
       return { exitCode: 2, command: "init", phase: "1", message: INIT };
-    case "plan":
-      return { exitCode: 2, command: "plan", phase: "1", message: PLAN };
     case "status":
       return { exitCode: 2, command: "status", phase: "1", message: STATUS };
     case "experiments":

@@ -13,6 +13,8 @@ import {
   writeConfig,
   type GrowConfig,
 } from "./config.js";
+import { writePlan } from "./plan.js";
+import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import {
   ENV_FILE,
@@ -22,7 +24,6 @@ import {
   envNames,
   installerCandidates,
   installBrief,
-  installRoot,
   launchOpenCode,
   vendorDir,
   writePackageDependency,
@@ -31,7 +32,6 @@ import {
   type SpawnCommand,
 } from "./init.js";
 import { emit, type IO, consoleIO } from "./output.js";
-import { readJourney } from "./rhumb.js";
 import { phaseNotice } from "./phase.js";
 import { beginRun, errorLog, LoggedError, toolLog } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
@@ -47,10 +47,12 @@ export type RunOptions = {
   openBrowser?: (url: string) => Promise<void>;
   spawnCommand?: SpawnCommand;
   sdkDir?: string;
+  prompt?: (question: string) => Promise<string>;
 };
 
 export async function run(argv: string[], options: RunOptions = {}): Promise<number> {
   const io = options.io ?? consoleIO();
+  if (options.prompt) io.prompt = options.prompt;
   const env = options.env ?? process.env;
   let parsed;
   try {
@@ -108,9 +110,9 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "doctor":
         return await doctor(io, parsed.flags, client, config, options.lookupBin ?? whichBin);
       case "init":
-        return await init(io, parsed.flags, client, config, env, options);
+        return await init(io, parsed.flags, client, config, env, file, apiUrl, options);
       case "plan":
-        return later(io, parsed.flags, "plan");
+        return await showPlan(io, parsed.flags, client, config, env, file, apiUrl, options);
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
@@ -431,8 +433,6 @@ async function doctor(
 }
 
 const INIT_STEPS = [
-  { id: "check", label: "Checking your project" },
-  { id: "map", label: "Mapping routes" },
   { id: "save", label: "Saving the route map" },
   { id: "analytics", label: "Setting up analytics" },
   { id: "sdk", label: "Adding the SDK" },
@@ -441,16 +441,88 @@ const INIT_STEPS = [
   { id: "finish", label: "Finishing" },
 ];
 
+async function showPlan(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+  env: NodeJS.ProcessEnv,
+  file: string,
+  apiUrl: string,
+  options: RunOptions,
+): Promise<number> {
+  const ready = await signedIn(io, flags, client, config, env, file, apiUrl, options);
+  if (typeof ready === "number") return ready;
+  const prepared = await prepareSetup({
+    io,
+    flags,
+    client: ready.client,
+    config: ready.config,
+    file,
+    apiUrl,
+    env,
+    cwd: process.cwd(),
+    fetchImpl: options.fetchImpl,
+    lookupBin: options.lookupBin ?? whichBin,
+    spawnCommand: options.spawnCommand,
+    requireOpenCode: true,
+  });
+  if ("exitCode" in prepared) return prepared.exitCode;
+  const saved = writePlan(prepared.dir, prepared.plan);
+  const payload = {
+    ok: true,
+    scope: prepared.plan.scope,
+    planTier: prepared.plan.planTier,
+    projectId: prepared.plan.projectId,
+    events: prepared.plan.events,
+    planFile: saved,
+  };
+  emit(
+    io,
+    flags.json,
+    payload,
+    `\nPlan saved to ${saved}. Experiment implementation will use this plan.`,
+  );
+  return 0;
+}
+
 async function init(
   io: IO,
   flags: GlobalFlags,
   client: ReturnType<typeof createClient>,
   config: GrowConfig,
   env: NodeJS.ProcessEnv,
+  file: string,
+  apiUrl: string,
   options: RunOptions,
 ): Promise<number> {
+  const ready = await signedIn(io, flags, client, config, env, file, apiUrl, options);
+  if (typeof ready === "number") return ready;
+  const prepared = await prepareSetup({
+    io,
+    flags,
+    client: ready.client,
+    config: ready.config,
+    file,
+    apiUrl,
+    env,
+    cwd: process.cwd(),
+    fetchImpl: options.fetchImpl,
+    lookupBin: options.lookupBin ?? whichBin,
+    spawnCommand: options.spawnCommand,
+    requireOpenCode: true,
+  });
+  if ("exitCode" in prepared) return prepared.exitCode;
+  writePlan(prepared.dir, prepared.plan);
+
+  const { dir, plan, journey } = prepared;
+  client = prepared.client;
+  const projectId = prepared.config.projectId;
+  if (!projectId) throw new Error("No project selected.");
+  const lookup = options.lookupBin ?? whichBin;
+  const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
   const view = beginRun(io, {
-    title: "grow init",
+    title: "Instrumenting",
     steps: INIT_STEPS,
     json: flags.json,
     verbose: flags.verbose,
@@ -463,26 +535,6 @@ async function init(
     return 1;
   };
 
-  view.start("check");
-  if (!config.accessToken) return stop("check", new Error("Not logged in. Run grow login."));
-  if (!config.projectId) return stop("check", new Error("No project selected. Run grow project use <id>."));
-  const lookup = options.lookupBin ?? whichBin;
-  if (!(await lookup("opencode"))) return stop("check", new Error("opencode is not on PATH."));
-  if (!(await lookup("rhumb"))) return stop("check", new Error("rhumb is not on PATH."));
-  view.done("check");
-
-  const dir = installRoot(flags.installDir, process.cwd());
-  const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
-  view.start("map");
-  let journey;
-  try {
-    journey = await readJourney({ cwd: dir, env, spawnCommand: options.spawnCommand });
-  } catch (err) {
-    return stop("map", err);
-  }
-  view.done("map");
-
-  const projectId = config.projectId;
   view.start("save");
   try {
     await client.post(`/projects/${projectId}/journeys`, {
@@ -560,7 +612,12 @@ async function init(
       baseUrl,
       model,
       token,
-      prompt: installBrief({ framework, ingestUrl, journey: journey.brief }),
+      prompt: installBrief({
+        framework,
+        ingestUrl,
+        journey: journey.brief,
+        events: plan.events,
+      }),
       spawnCommand,
     });
     code = launched.code;
@@ -594,6 +651,32 @@ async function init(
     emit(io, flags.json, { ok: code === 0, projectId, ingestUrl, envFile: ENV_FILE }, code === 0 ? `\n${text}` : text);
   }
   return code;
+}
+
+async function signedIn(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+  env: NodeJS.ProcessEnv,
+  file: string,
+  apiUrl: string,
+  options: RunOptions,
+): Promise<{ client: ReturnType<typeof createClient>; config: GrowConfig } | number> {
+  if (config.accessToken) return { client, config };
+  io.stdout("You are not signed in. Opening Helix to log in.\n");
+  const code = await login(undefined, { io, env, apiUrl, file, config, flags, options });
+  if (code !== 0) return code;
+  const next = readConfig(file);
+  return {
+    config: next,
+    client: createClient({
+      apiUrl,
+      accessToken: next.accessToken,
+      auth: next.tokenType === "bearer" ? "bearer" : "cookie",
+      fetchImpl: options.fetchImpl,
+    }),
+  };
 }
 
 function frameworkName(framework: string): string {
@@ -631,7 +714,7 @@ function requiredField(body: Record<string, unknown>, name: string): string {
   return value.trim();
 }
 
-function later(io: IO, flags: GlobalFlags, kind: "plan" | "status" | "experiments"): number {
+function later(io: IO, flags: GlobalFlags, kind: "status" | "experiments"): number {
   const notice = phaseNotice(kind);
   emit(
     io,

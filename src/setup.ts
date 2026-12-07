@@ -1,0 +1,313 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type { GlobalFlags } from "./args.js";
+import { createClient, type HelixClient } from "./client.js";
+import { writeConfig, type GrowConfig } from "./config.js";
+import { installRoot, launchOpenCode, type SpawnCommand } from "./init.js";
+import type { IO } from "./output.js";
+import {
+  PLAN_FILE,
+  completePlan,
+  planBrief,
+  planScope,
+  readModelPlan,
+  renderPlan,
+  type InstrumentationPlan,
+  type ModelPlan,
+} from "./plan.js";
+import { readJourney, type JourneyRead } from "./rhumb.js";
+import type { ProjectMatch, WhoAmI } from "./session.js";
+import { LoggedError, beginRun, toolLog } from "./tui.js";
+
+export type Prepared = {
+  dir: string;
+  config: GrowConfig;
+  client: HelixClient;
+  plan: InstrumentationPlan;
+  journey: JourneyRead;
+};
+
+export async function prepareSetup(input: {
+  io: IO;
+  flags: GlobalFlags;
+  client: HelixClient;
+  config: GrowConfig;
+  file: string;
+  apiUrl: string;
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  fetchImpl?: typeof fetch;
+  lookupBin: (name: string) => Promise<string | null>;
+  spawnCommand?: SpawnCommand;
+  requireOpenCode: boolean;
+}): Promise<Prepared | { exitCode: number }> {
+  const quiet = input.flags.json;
+  const me = await input.client.whoami();
+  const ready = readyProjects(me);
+  if (ready.length === 0) {
+    return stop(
+      input.io,
+      quiet,
+      "No project has Product DNA complete. Finish Product DNA in Helix, then run grow init again.",
+    );
+  }
+  const selected = await selectProject(input.io, input.flags, input.config, ready);
+  if (typeof selected === "number") return { exitCode: selected };
+
+  const config: GrowConfig = {
+    ...input.config,
+    apiUrl: input.apiUrl,
+    projectId: selected.project.id,
+    orgId: selected.org.id,
+  };
+  writeConfig(input.file, config);
+  const client = createClient({
+    apiUrl: input.apiUrl,
+    accessToken: config.accessToken,
+    auth: config.tokenType === "bearer" ? "bearer" : "cookie",
+    fetchImpl: input.fetchImpl,
+  });
+
+  const dir = await confirmRepo(input.io, input.flags, selected.project.name, input.flags.installDir, input.cwd);
+  if (typeof dir === "number") return { exitCode: dir };
+
+  if (input.requireOpenCode && !(await input.lookupBin("opencode"))) {
+    throw new Error("opencode is not on PATH.");
+  }
+  if (!(await input.lookupBin("rhumb"))) {
+    throw new Error("rhumb is not on PATH.");
+  }
+
+  const dna = asRecord(await client.get(`/projects/${selected.project.id}/product-dna`));
+  if (dna.complete !== true) {
+    return stop(input.io, quiet, "Product DNA for this project is not complete.");
+  }
+  const answers = stringMap(dna.answers);
+  const planTier = typeof dna.plan_tier === "string" ? dna.plan_tier : selected.org.planTier;
+  const view = beginRun(input.io, {
+    title: "Planning",
+    steps: [
+      { id: "map", label: "Mapping routes" },
+      { id: "draft", label: "Drafting the plan" },
+    ],
+    json: quiet,
+    verbose: input.flags.verbose,
+    tty: input.io.tty,
+  });
+
+  view.start("map");
+  let journey: JourneyRead;
+  try {
+    journey = await readJourney({
+      cwd: dir,
+      env: input.env,
+      spawnCommand: input.spawnCommand,
+    });
+  } catch (err) {
+    const failure = describe(err);
+    view.fail("map", failure.message, failure.log);
+    return failed(quiet, failure.message);
+  }
+  view.done("map");
+
+  view.start("draft");
+  let plan: InstrumentationPlan;
+  try {
+    const model = await draftPlan({
+      client,
+      projectId: selected.project.id,
+      dir,
+      env: input.env,
+      spawnCommand: input.spawnCommand,
+      scope: planScope(planTier),
+      answers,
+      journey: journey.brief,
+      redact: (token) => view.redact(token),
+    });
+    plan = completePlan({
+      planTier,
+      projectId: selected.project.id,
+      projectName: selected.project.name,
+      answers,
+      journey: journey.document,
+      model,
+    });
+  } catch (err) {
+    const failure = describe(err);
+    view.fail("draft", failure.message, failure.log);
+    return failed(quiet, failure.message);
+  }
+  view.done("draft");
+
+  if (!quiet) input.io.stdout(`${renderPlan(plan)}\n\n`);
+  if (!input.flags.yes) {
+    const answer = (await ask(input.io, "Approve this plan? ")).toLowerCase();
+    if (answer !== "yes" && answer !== "y") {
+      fs.rmSync(path.join(dir, PLAN_FILE), { force: true });
+      return stop(input.io, quiet, "The plan was not approved.");
+    }
+  }
+  return { dir, config, client, plan, journey };
+}
+
+async function draftPlan(input: {
+  client: HelixClient;
+  projectId: string;
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  spawnCommand?: SpawnCommand;
+  scope: "core" | "full";
+  answers: Record<string, string>;
+  journey: string;
+  redact: (token: string) => void;
+}): Promise<ModelPlan> {
+  const gateway = asRecord(
+    await input.client.post(`/projects/${input.projectId}/grow/gateway-token`, { purpose: "init" }),
+  );
+  const token = requiredField(gateway, "token");
+  const runId = requiredField(gateway, "run_id");
+  const baseUrl = requiredField(gateway, "base_url");
+  const model = requiredField(gateway, "model");
+  input.redact(token);
+  let result;
+  try {
+    result = await launchOpenCode({
+      cwd: input.dir,
+      env: input.env,
+      baseUrl,
+      model,
+      token,
+      prompt: planBrief({
+        scope: input.scope,
+        answers: input.answers,
+        journey: input.journey,
+        planFile: PLAN_FILE,
+      }),
+      spawnCommand: input.spawnCommand,
+    });
+  } finally {
+    await input.client
+      .post(`/projects/${input.projectId}/grow/gateway-token/${runId}/expire`, {})
+      .catch(() => undefined);
+  }
+  if (!result || result.code !== 0) {
+    throw new LoggedError(`OpenCode exited ${result?.code ?? 1}.`, result ? toolLog(result) : "");
+  }
+  const file = path.join(input.dir, PLAN_FILE);
+  if (!fs.existsSync(file)) {
+    throw new LoggedError("OpenCode did not write an instrumentation plan.", toolLog(result));
+  }
+  return readModelPlan(fs.readFileSync(file, "utf8"));
+}
+
+function describe(err: unknown): { message: string; log?: string } {
+  const message = err instanceof Error ? err.message : String(err);
+  return { message, log: err instanceof LoggedError ? err.log : undefined };
+}
+
+function failed(json: boolean, message: string): { exitCode: number } {
+  if (json) throw new Error(message);
+  return { exitCode: 1 };
+}
+
+function requiredField(body: Record<string, unknown>, name: string): string {
+  const value = body[name];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Helix response is missing ${name}.`);
+  }
+  return value.trim();
+}
+
+export function readyProjects(me: WhoAmI): ProjectMatch[] {
+  const ready: ProjectMatch[] = [];
+  for (const org of me.organizations) {
+    for (const project of org.projects) {
+      if (project.productDnaComplete) ready.push({ org, project });
+    }
+  }
+  return ready;
+}
+
+async function selectProject(
+  io: IO,
+  flags: GlobalFlags,
+  config: GrowConfig,
+  ready: ProjectMatch[],
+): Promise<ProjectMatch | number> {
+  if (flags.yes) {
+    const saved = config.projectId
+      ? ready.find((match) => match.project.id === config.projectId)
+      : undefined;
+    if (saved) return saved;
+    if (ready.length === 1) return ready[0];
+    return stop(io, flags.json, "Several projects have Product DNA complete. Run grow init and select one.").exitCode;
+  }
+  const lines = ["Projects with Product DNA complete", ""];
+  ready.forEach((match, index) => {
+    const tier = match.org.planTier ?? "free";
+    lines.push(`  ${index + 1}  ${match.project.name}    ${match.org.name}    ${tier}`);
+  });
+  if (!flags.json) io.stdout(`${lines.join("\n")}\n`);
+  const raw = await ask(io, "Select a project: ");
+  const choice = Number(raw);
+  if (!Number.isInteger(choice) || choice < 1 || choice > ready.length) {
+    return stop(io, flags.json, "Select a project by its number.").exitCode;
+  }
+  return ready[choice - 1];
+}
+
+async function confirmRepo(
+  io: IO,
+  flags: GlobalFlags,
+  projectName: string,
+  installDir: string | undefined,
+  cwd: string,
+): Promise<string | number> {
+  const candidate = installRoot(installDir, cwd);
+  if (flags.yes) return candidate;
+  if (!flags.json) io.stdout(`Link ${projectName} to this repository?\n  ${candidate}\n`);
+  const answer = (await ask(io, "Answer yes or no: ")).toLowerCase();
+  if (answer === "yes" || answer === "y") return candidate;
+  if (!flags.json) {
+    io.stdout("Give me the path to the repository, or run grow init from inside it.\n");
+  }
+  const given = await ask(io, "Path: ");
+  if (!given) {
+    return stop(io, flags.json, "Give me the path to the repository, or run grow init from inside it.").exitCode;
+  }
+  const resolved = path.resolve(given);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    return stop(io, flags.json, `${resolved} is not a directory.`).exitCode;
+  }
+  return resolved;
+}
+
+function stop(io: IO, json: boolean, message: string): { exitCode: number } {
+  if (json) throw new Error(message);
+  io.stdout(`${message.endsWith("\n") ? message : `${message}\n`}`);
+  return { exitCode: 1 };
+}
+
+async function ask(io: IO, question: string): Promise<string> {
+  if (!io.prompt) {
+    throw new Error("Run this command in a terminal so it can ask questions, or pass --yes.");
+  }
+  return (await io.prompt(question)).trim();
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") {
+    throw new Error("Helix returned an empty response.");
+  }
+  return value as Record<string, unknown>;
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object") return {};
+  const out: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item === "string" && item.trim().length > 0) out[key] = item.trim();
+  }
+  return out;
+}

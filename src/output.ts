@@ -1,3 +1,6 @@
+import readline from "node:readline/promises";
+import { stdin as input, stdout as output } from "node:process";
+
 export type IO = {
   stdout(text: string): void;
   stderr(text: string): void;
@@ -15,6 +18,17 @@ export function consoleIO(): IO {
       process.stderr.write(text);
     },
     tty: Boolean(process.stdout.isTTY),
+    async prompt(question: string) {
+      if (!input.isTTY) {
+        throw new Error("Run this command in a terminal so it can ask questions, or pass --yes.");
+      }
+      const rl = readline.createInterface({ input, output });
+      try {
+        return await rl.question(question);
+      } finally {
+        rl.close();
+      }
+    },
   };
 }
 

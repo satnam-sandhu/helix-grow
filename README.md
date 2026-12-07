@@ -19,7 +19,7 @@ node dist/index.js doctor
 
 `grow login` opens a browser to the Helix engine. Sign in with Google or GitHub, approve Helix Grow, and the terminal continues when the browser redirects to `127.0.0.1`. The session is stored in `~/.helix/grow.json` (mode 600). `--token` remains a script fallback that stores the dashboard `access_token` cookie.
 
-`grow plan`, `grow status`, and `grow exp` exit 2 until those phases exist. `grow init` installs the Cauldron SDK in the current repository.
+`grow status` and `grow exp` exit 2 until those phases exist. `grow init` signs in, links a project whose Product DNA is complete, asks OpenCode to draft an instrumentation plan, and installs the Cauldron SDK only after you approve. `grow plan` saves that plan for a later experiment implementation. Free plans cover every journey that reaches the aha moment. Every other plan covers every journey.
 
 ## Terminal
 

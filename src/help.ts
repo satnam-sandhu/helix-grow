@@ -19,10 +19,10 @@ Checks
   grow doctor
 
 Install
-  grow init [--install-dir <path>]  Map routes, then add one @helix/cauldron track call
+  grow init [--install-dir <path>]  Sign in, pick a Product DNA project, approve the plan, then instrument
+  grow plan [--install-dir <path>]  Analyze the repo and save the instrumentation plan
 
 Later
-  grow plan                         Phase 1 — approve the install plan
   grow status                       Grow run and pull request
   grow experiments                  Phase 2 — list experiment cards
   grow exp list | show | select
@@ -32,13 +32,13 @@ Later
 Flags
   --json            Machine-readable stdout, no step checklist
   --verbose         After a step, print the tool log that is hidden by default
-  --yes             Reserved for later confirmation prompts
+  --yes             Accept the project, repository, and plan without asking
   --api-url <url>   Helix engine (default http://localhost:8000, or HELIX_API_URL)
   --install-dir     Repository OpenCode edits (default: the current directory)
   --help            Show this help
   --version         Print ${VERSION}
 
-grow init prints one line per step. Rhumb, the package install, and OpenCode stay quiet.
+grow init asks which Product DNA project to link. OpenCode drafts the plan from Product DNA and the journey map. On Free, the plan covers every journey that reaches the aha moment. On any other plan, it covers every journey. Instrumentation starts only after you approve. Rhumb, the package install, and OpenCode stay quiet. Pass --yes to accept the only choice.
 
 grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.
