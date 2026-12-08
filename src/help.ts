@@ -19,7 +19,7 @@ Checks
   grow doctor
 
 Install
-  grow init [--install-dir <path>]  Draft a plan, approve it, then instrument. A later run resumes after the last finished step.
+  grow init [--install-dir <path>]  Check existing instrumentation, draft a plan, then instrument. A later run resumes after the last finished step.
 
 Experiments
   grow experiments                  Cards stored by the suggestion agent
@@ -35,13 +35,13 @@ Later
 Flags
   --json            Machine-readable stdout, no step checklist
   --verbose         After a step, print the tool log that is hidden by default
-  --yes             Accept the project, repository, and plan without asking
+  --yes             Accept the project, repository, and migration choice without asking
   --api-url <url>   Helix engine (default http://localhost:8000, or HELIX_API_URL)
   --install-dir     Repository OpenCode edits (default: the current directory)
   --help            Show this help
   --version         Print ${VERSION}
 
-grow init asks which Product DNA project to link. OpenCode drafts the plan from Product DNA and the journey map. The plan covers every journey, including use after the aha moment, and classifies each one as activation, acquisition, monetization, or retention. Instrumentation starts only after you approve. The approved plan and each later step are saved in the repository. The next grow init in that repository continues after the last finished step, including the project and repository you already linked. An experiment implementation drafts its own plan when that command ships. Rhumb, the package install, and OpenCode stay quiet. Pass --yes to accept the only choice.
+grow init asks which Product DNA project to link, then checks the repository for existing analytics or experiment instrumentation. If it finds another product, it asks once whether to migrate to Helix Cauldron. Say no to keep the existing instrumentation and only save funnels. Say yes to plan the migration, fill gaps, save funnels, and replace the old calls. A repository with no existing instrumentation plans, saves funnels, and instruments without an approval prompt. OpenCode drafts the plan from Product DNA and the journey map. The plan covers every journey, including use after the aha moment, and classifies each one as activation, acquisition, monetization, or retention. The plan and each later step are saved in the repository. The next grow init in that repository continues after the last finished step, including the project and repository you already linked. Rhumb, the package install, and OpenCode stay quiet. Pass --yes to accept the project, repository, and migration choice.
 
 grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.

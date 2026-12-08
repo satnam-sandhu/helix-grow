@@ -295,7 +295,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.deepEqual(installed.args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
   assert.match(drafted.args.at(-1), /Name every journey in the map/);
   assert.match(drafted.args.at(-1), /will not match a route letter for letter/);
-  assert.match(drafted.args.at(-1), /Checking server health or updating configuration afterward is retention/);
+  assert.match(drafted.args.at(-1), /tend existing value by observing or managing it/);
   assert.equal(instrumented.command, "opencode");
   assert.deepEqual(instrumented.args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
   assert.equal(instrumented.args[4], "anthropic/claude-sonnet-4-6");
@@ -539,6 +539,190 @@ test("init stops when the lockfile's package manager is missing", async () => {
   assert.ok(initFetch.calls.some((href) => href.endsWith("/grow/gateway-token/run_1/expire")));
 });
 
+test("init keeps rival instrumentation and only saves funnels when migration is declined", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-keep-rival-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { "posthog-js": "1.200.0" } }),
+  );
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src/analytics.ts"), 'posthog.capture("old_event");\n');
+  const calls = [];
+  const spawned = [];
+  const questions = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.endsWith("/auth/me")) return json(mePayload());
+      if (href.endsWith("/product-dna")) return json(dnaPayload());
+      if (href.endsWith("/journeys")) return json({ id: "journey_1" }, 201);
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
+      if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) return json(gatewayToken());
+      if (href.endsWith("/cauldron/stream") || href.endsWith("/cauldron/keys")) {
+        return new Response("should not mint a key", { status: 500 });
+      }
+      return new Response("nope", { status: 404 });
+    },
+    lookupBin: async (name) => (name === "opencode" || name === "rhumb" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args, options) => {
+      spawned.push(command);
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd, {
+          summary: "Keep PostHog.",
+          ahaEnds: ["/chat"],
+          events: [
+            { name: "old_event", route: "/", why: "Existing PostHog event." },
+            { name: "old_aha", route: "/chat", why: "Existing PostHog aha." },
+          ],
+          funnels: [sampleFunnel("old_event", "old_aha")],
+        });
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: async (question) => {
+      questions.push(question);
+      if (question.startsWith("Select")) return "1";
+      if (question.startsWith("Answer")) return "yes";
+      if (question.includes("Migrate this repository")) return "no";
+      return "yes";
+    },
+  });
+  assert.equal(code, 0);
+  assert.ok(questions.some((question) => question.includes("Found PostHog")));
+  assert.equal(questions.some((question) => question.startsWith("Approve")), false);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
+  assert.equal(saved.mode, "funnels-only");
+  assert.equal(saved.migration, undefined);
+  assert.deepEqual(spawned, ["rhumb", "opencode"]);
+  assert.equal(calls.some((href) => href.endsWith("/cauldron/stream")), false);
+  assert.equal(calls.some((href) => href.endsWith("/cauldron/keys")), false);
+  assert.equal(fs.existsSync(path.join(root, ".env.local")), false);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, true);
+  assert.equal(body.mode, "funnels-only");
+  assert.equal(body.migrated, false);
+  assert.equal(body.ingestUrl, null);
+});
+
+test("init migrates rival instrumentation and fills gaps when migration is accepted", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-migrate-rival-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { "posthog-js": "1.200.0" } }),
+  );
+  const calls = [];
+  const spawned = [];
+  const questions = [];
+  let planPromptText = "";
+  let installPromptText = "";
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: async (url) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.endsWith("/auth/me")) return json(mePayload());
+      if (href.endsWith("/product-dna")) return json(dnaPayload());
+      if (href.endsWith("/journeys")) return json({ id: "journey_1" }, 201);
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
+      if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+      if (href.endsWith("/cauldron/keys")) {
+        return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+      }
+      if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) return json(gatewayToken());
+      return new Response("nope", { status: 404 });
+    },
+    lookupBin: async (name) =>
+      name === "opencode" || name === "rhumb" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      spawned.push(command);
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        planPromptText = String(args.at(-1));
+        writeDraft(options.cwd, {
+          summary: "Migrate PostHog to Cauldron.",
+          ahaEnds: ["/chat"],
+          events: [
+            { name: "opened_app", route: "/", why: "The existing app event." },
+            { name: "saw_answer", route: "/chat", why: "The existing answer event." },
+          ],
+          funnels: [sampleFunnel("opened_app", "saw_answer")],
+          migration: {
+            providers: ["posthog"],
+            notes: ["Replace posthog.capture with cauldron.track."],
+            gaps: ["deploy has no event today"],
+            eventMap: [{ from: "posthog.capture('opened_app')", to: "cauldron.track('opened_app')" }],
+          },
+        });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        installPromptText = String(args.at(-1));
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: async (question) => {
+      questions.push(question);
+      if (question.startsWith("Select")) return "1";
+      if (question.startsWith("Answer")) return "yes";
+      if (question.includes("Migrate this repository")) return "yes";
+      return "yes";
+    },
+  });
+  assert.equal(code, 0);
+  assert.ok(questions.some((question) => question.includes("Found PostHog")));
+  assert.equal(questions.some((question) => question.startsWith("Approve")), false);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
+  assert.equal(saved.mode, "migrate");
+  assert.equal(saved.migration.providers[0], "posthog");
+  assert.match(planPromptText, /This repository already has instrumentation: PostHog/);
+  assert.match(planPromptText, /migration/);
+  assert.match(installPromptText, /Providers to migrate: posthog/);
+  assert.match(installPromptText, /Migration note: Replace posthog\.capture/);
+  assert.match(installPromptText, /Gap to fill: deploy has no event today/);
+  assert.match(installPromptText, /Replace: posthog\.capture\('opened_app'\) -> cauldron\.track\('opened_app'\)/);
+  assert.ok(spawned.includes("npm"));
+  assert.ok(calls.some((href) => href.endsWith("/cauldron/stream")));
+  assert.ok(calls.some((href) => href.endsWith("/cauldron/keys")));
+  assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /CAULDRON_KEY=hx_live_testkey/);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, true);
+  assert.equal(body.mode, "migrate");
+  assert.equal(body.migrated, true);
+});
+
 function journeyStdout() {
   return JSON.stringify({
     projects: [
@@ -718,8 +902,8 @@ test("init asks for a repository path when the link is declined", async () => {
   assert.deepEqual(spawned, []);
 });
 
-test("init does not instrument when the plan is declined", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-decline-plan-"));
+test("init instruments without asking to approve the plan", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-no-approval-"));
   const file = path.join(root, "grow.json");
   fs.writeFileSync(
     file,
@@ -731,6 +915,7 @@ test("init does not instrument when the plan is declined", async () => {
     }),
   );
   const spawned = [];
+  const questions = [];
   const io = capture();
   const code = await run(["init", "--install-dir", root], {
     io: io.io,
@@ -745,15 +930,17 @@ test("init does not instrument when the plan is declined", async () => {
       return { code: 0 };
     },
     prompt: async (question) => {
+      questions.push(question);
       if (question.startsWith("Select")) return "1";
-      if (question.startsWith("Approve")) return "no";
       return "yes";
     },
   });
-  assert.equal(code, 1);
-  assert.match(io.out.join(""), /The plan was not approved/);
-  assert.deepEqual(spawned, ["rhumb", "opencode"]);
-  assert.equal(fs.existsSync(path.join(root, ".helix/grow-plan.json")), false);
+  assert.equal(code, 0);
+  assert.equal(questions.some((question) => question.startsWith("Approve")), false);
+  assert.deepEqual(spawned, ["rhumb", "opencode", "opencode"]);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
+  assert.equal(saved.approved, true);
+  assert.equal(saved.mode, "instrument");
 });
 
 test("init on a paid organization plans every journey and then instruments", async () => {

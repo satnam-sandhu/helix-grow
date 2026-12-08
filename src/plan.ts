@@ -24,6 +24,7 @@ export type PlanFunnel = {
 };
 
 export type InstrumentationPlan = {
+  mode: PlanMode;
   scope: "core" | "full";
   scopeLabel: string;
   planTier: string;
@@ -33,6 +34,7 @@ export type InstrumentationPlan = {
   answers: Record<string, string>;
   events: PlanEvent[];
   funnels: PlanFunnel[];
+  migration?: MigrationPlan;
 };
 
 export type ModelPlan = {
@@ -45,6 +47,28 @@ export type ModelPlan = {
     note?: string;
     steps?: { event?: string; label?: string; role?: string }[];
   }[];
+  migration?: {
+    providers?: unknown;
+    notes?: unknown;
+    gaps?: unknown;
+    eventMap?: unknown;
+  };
+};
+
+export type PlanMode = "instrument" | "migrate" | "funnels-only";
+
+export type MigrationEventMap = { from: string; to: string };
+
+export type MigrationPlan = {
+  providers: string[];
+  notes: string[];
+  gaps: string[];
+  eventMap: MigrationEventMap[];
+};
+
+export type ExistingInstrumentation = {
+  providers: { id: string; name: string; evidence: string[] }[];
+  cauldron: boolean;
 };
 
 const FUNNEL_BUCKETS = ["activation", "acquisition", "monetization", "retention"] as const;
@@ -56,39 +80,78 @@ export function planScope(_planTier: string | undefined): "core" | "full" {
 }
 
 export function planBrief(input: {
+  mode: PlanMode;
   scope: "core" | "full";
   answers: Record<string, string>;
   journey: string;
   planFile: string;
+  existing?: ExistingInstrumentation;
 }): string {
   const dna = Object.entries(input.answers)
     .map(([key, value]) => `${key}: ${value}`)
     .join("\n");
-  const scope = [
-    "Scope is full instrumentation.",
-    "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
-    "A journey is one inbound path to an end.",
-    "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
-    "Include journeys after the aha moment, such as monitoring and configuration.",
-  ];
+  const providers = input.existing?.providers ?? [];
+  const providerNames = providers.map((provider) => provider.name).join(", ");
+  const existing = providers.map(
+    (provider) => `- ${provider.name} (${provider.id}): ${provider.evidence.slice(0, 3).join("; ")}`,
+  );
+  const scope =
+    input.mode === "funnels-only"
+      ? [
+          "Scope is existing instrumentation only.",
+          "Do not plan new instrumentation, a migration, or gap filling. Do not mention @helix/cauldron.",
+          "Use only event names the existing instrumentation already sends. Do not invent an event.",
+          "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
+          "A journey is one inbound path to an end.",
+          "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
+          "Include journeys after the aha moment, such as monitoring and configuration.",
+        ]
+      : [
+          "Scope is full instrumentation.",
+          "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
+          "A journey is one inbound path to an end.",
+          "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
+          "Include journeys after the aha moment, such as monitoring and configuration.",
+        ];
+  const mode =
+    input.mode === "migrate"
+      ? [
+          `This repository already has instrumentation: ${providerNames}.`,
+          ...existing,
+          "Plan a migration to @helix/cauldron that replaces the existing track calls. Do not leave both SDKs recording the same action.",
+          "Keep existing event names where they map cleanly so the funnel definitions keep working.",
+          "Fill gaps: where a journey has no existing event, add a Cauldron event for it.",
+          'Include "migration":{"providers":["posthog"],"notes":["..."],"gaps":["..."],"eventMap":[{"from":"old call","to":"cauldron call"}]} in the JSON.',
+          "events name the Cauldron track call for a route and why a user reaches it.",
+        ]
+      : input.mode === "funnels-only"
+        ? [
+            `This repository already has instrumentation: ${providerNames}.`,
+            ...existing,
+            "The user chose to keep the existing instrumentation. Do not propose a migration and do not add @helix/cauldron.",
+            "events name the existing track call for a route and why a user reaches it.",
+          ]
+        : ["events name the track call for a route and why a user reaches it."];
   return [
     "Write an instrumentation plan for this repository.",
     "Do not edit application source, package.json, lockfiles, or env files.",
     `Write only ${input.planFile}.`,
     'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"..."}],"funnels":[{"bucket":"activation","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry"},{"event":"snake_name","label":"...","role":"connecting"},{"event":"snake_name","label":"...","role":"aha"}]}]}',
-    "ahaEnds are the routes that are the aha moment. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
-    "events name the track call for a route and why a user reaches it.",
+    "ahaEnds are the routes that deliver the aha moment's value events. The aha moment may be a loop of several value events; name every such route, not just one. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
+    ...mode,
     "The Rhumb map is a head start. Cover every route it lists so you do not re-read those files.",
     "Also read the source for journeys the map does not contain, including journeys after the aha moment.",
     "When the map is empty or Rhumb failed, read the source and name the real user actions.",
     ...scope,
-    "Classify every journey as one funnel. The first match wins.",
-    "activation: the core journey that ends at the aha moment. Example: install the SDK, connect a repo, deploy a server. Deploy is the aha. Steps on the way to that first success stay in this funnel.",
-    "acquisition: how someone arrives before they are using the product (visit, invite, signup).",
-    "monetization: paying (pricing, checkout, subscribe).",
-    "retention: every other journey after the aha. That includes coming back to repeat the core action, and additional features that give someone a reason to return. The first deploy is activation. Checking server health or updating configuration afterward is retention. A later deploy is retention too.",
+    "Identify the value events first: the events that deliver the product's core value on their own, independent of other steps. A value event is the terminal step (role aha) of a funnel. Build each funnel outward from a value event, attaching the inbound path from the journey map as entry and connecting steps.",
+    "A funnel ends at one terminal event and belongs to exactly one bucket, but an event may be a terminal in one funnel and an entry in another. Classify each funnel by its terminal event:",
+    "acquisition: an arrival event that happens before the user has value (visit, signup, account created, invite accepted).",
+    "activation: first occurrence of a value event for that user - the first value milestone. A compound aha names several value events, and each is its own activation funnel.",
+    "retention: recurrence of a value event in a later window - either repeat the core action again, or tend existing value by observing or managing it (check health, check balances, scroll a feed). Not first occurrence. Not one-time setup (theme, rename, config, currency) and not corrections (edit, delete).",
+    "monetization: a revenue event (checkout, subscribe, payment, upgrade).",
+    "A value event can appear in both activation and retention; the bucket carries whether it is first occurrence or recurrence. The join event (sign_up_completed, account created, invite accepted) is the terminal of the acquisition funnel and the entry of the activation funnels - emit both.",
     "A bucket may be empty. Name at least one funnel.",
-    "Each funnel step event is one of the event names in this plan. The first step role is entry, the last is aha, and every step between them is connecting. Use two to twelve steps.",
+    "Each funnel step event is one of the event names in this plan. The first step role is entry, the last is aha (the value event), and every step between them is connecting. Use two to twelve steps.",
     "",
     "Product DNA",
     dna.length > 0 ? dna : "(no answers)",
@@ -114,24 +177,39 @@ export function readModelPlan(text: string): ModelPlan {
 }
 
 export function completePlan(input: {
+  mode: PlanMode;
   planTier: string | undefined;
   projectId: string;
   projectName: string;
   answers: Record<string, string>;
   journey: unknown;
   model: ModelPlan;
+  existing?: ExistingInstrumentation;
 }): InstrumentationPlan {
   const scope = planScope(input.planTier);
   const paths = journeyPaths(input.journey);
   const summary = typeof input.model.summary === "string" ? input.model.summary.trim() : "";
-  const events = mergeEvents(scope, paths, input.model);
+  const events =
+    input.mode === "funnels-only"
+      ? eventsFromModel(input.model)
+      : mergeEvents(scope, paths, input.model);
   if (events.length === 0) {
-    throw new Error("OpenCode did not name any events.");
+    throw new Error(
+      input.mode === "funnels-only"
+        ? "OpenCode did not find any existing events."
+        : "OpenCode did not name any events.",
+    );
   }
   const funnels = funnelsFromModel(input.model, new Set(events.map((event) => event.name)));
   return {
+    mode: input.mode,
     scope,
-    scopeLabel: scope === "core" ? "Core instrumentation" : "Full instrumentation",
+    scopeLabel:
+      input.mode === "funnels-only"
+        ? "Existing instrumentation"
+        : scope === "core"
+          ? "Core instrumentation"
+          : "Full instrumentation",
     planTier: input.planTier && input.planTier.length > 0 ? input.planTier : "free",
     projectId: input.projectId,
     projectName: input.projectName,
@@ -139,19 +217,36 @@ export function completePlan(input: {
     answers: input.answers,
     events,
     funnels,
+    migration: migrationForMode(input.mode, input.model.migration, input.existing),
   };
 }
 
 export function renderPlan(plan: InstrumentationPlan): string {
+  const title = plan.mode === "funnels-only" ? "Funnel plan" : "Instrumentation plan";
+  const mode =
+    plan.mode === "migrate"
+      ? "Migration"
+      : plan.mode === "funnels-only"
+        ? "Funnels only"
+        : "Instrumentation";
   const lines = [
-    "Instrumentation plan",
+    title,
+    `Mode     ${mode}`,
     `Scope    ${plan.scopeLabel}`,
     `Plan     ${plan.planTier}`,
     `Project  ${plan.projectName}`,
     `Summary  ${plan.summary.length > 0 ? plan.summary : "OpenCode did not summarize the plan."}`,
-    "",
-    "Product DNA",
   ];
+  if (plan.migration) {
+    lines.push("", "Migration");
+    lines.push(`  Providers  ${plan.migration.providers.join(", ") || "existing instrumentation"}`);
+    for (const note of plan.migration.notes) lines.push(`  Note       ${note}`);
+    for (const gap of plan.migration.gaps) lines.push(`  Gap        ${gap}`);
+    for (const mapping of plan.migration.eventMap) {
+      lines.push(`  Map        ${mapping.from} -> ${mapping.to}`);
+    }
+  }
+  lines.push("", "Product DNA");
   const answers = Object.entries(plan.answers).slice(0, 8);
   if (answers.length === 0) lines.push("  No answers were returned.");
   for (const [key, value] of answers) lines.push(`  ${key}  ${value}`);
@@ -179,6 +274,7 @@ export function writePlan(dir: string, plan: InstrumentationPlan): string {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const body = {
     approved: true,
+    mode: plan.mode,
     scope: plan.scope,
     planTier: plan.planTier,
     projectId: plan.projectId,
@@ -186,6 +282,7 @@ export function writePlan(dir: string, plan: InstrumentationPlan): string {
     summary: plan.summary,
     events: plan.events,
     funnels: plan.funnels,
+    migration: plan.migration,
   };
   fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
   return file;
@@ -212,9 +309,17 @@ export function readApprovedPlan(dir: string): InstrumentationPlan | null {
   if (funnels.length === 0) return null;
   const planTier = typeof body.planTier === "string" && body.planTier.length > 0 ? body.planTier : "free";
   const summary = typeof body.summary === "string" ? body.summary : "";
+  const mode: PlanMode =
+    body.mode === "migrate" || body.mode === "funnels-only" ? body.mode : "instrument";
   return {
+    mode,
     scope: body.scope,
-    scopeLabel: body.scope === "core" ? "Core instrumentation" : "Full instrumentation",
+    scopeLabel:
+      mode === "funnels-only"
+        ? "Existing instrumentation"
+        : body.scope === "core"
+          ? "Core instrumentation"
+          : "Full instrumentation",
     planTier,
     projectId: body.projectId,
     projectName: body.projectName,
@@ -222,7 +327,56 @@ export function readApprovedPlan(dir: string): InstrumentationPlan | null {
     answers: {},
     events,
     funnels,
+    migration: mode === "migrate" ? approvedMigration(body.migration) : undefined,
   };
+}
+
+function approvedMigration(value: unknown): MigrationPlan {
+  const input = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return {
+    providers: stringList(input.providers),
+    notes: stringList(input.notes),
+    gaps: stringList(input.gaps),
+    eventMap: eventMappings(input.eventMap),
+  };
+}
+
+function migrationForMode(
+  mode: PlanMode,
+  value: ModelPlan["migration"] | undefined,
+  existing: ExistingInstrumentation | undefined,
+): MigrationPlan | undefined {
+  if (mode !== "migrate") return undefined;
+  const input = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const providers = stringList(input.providers);
+  return {
+    providers:
+      providers.length > 0 ? providers : (existing?.providers ?? []).map((provider) => provider.id),
+    notes: stringList(input.notes),
+    gaps: stringList(input.gaps),
+    eventMap: eventMappings(input.eventMap),
+  };
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function eventMappings(value: unknown): MigrationEventMap[] {
+  if (!Array.isArray(value)) return [];
+  const out: MigrationEventMap[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const from = typeof row.from === "string" ? row.from.trim() : "";
+    const to = typeof row.to === "string" ? row.to.trim() : "";
+    if (from && to) out.push({ from, to });
+  }
+  return out;
 }
 
 function funnelsFromModel(model: ModelPlan, eventNames: Set<string>): PlanFunnel[] {

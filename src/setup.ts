@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { GlobalFlags } from "./args.js";
-import { saveInstrumentation, clearInstrumentation, readInstrumentation, type InstrumentStep } from "./checkpoint.js";
+import { saveInstrumentation, readInstrumentation, type InstrumentStep } from "./checkpoint.js";
 import { ApiError, createClient, type HelixClient } from "./client.js";
 import { writeConfig, type GrowConfig } from "./config.js";
+import { detectInstrumentation, describeInstrumentation, type InstrumentationDetection } from "./instrumentation.js";
 import { installRoot, launchOpenCode, readOpenCodeLaunch, type SpawnCommand } from "./init.js";
 import type { IO } from "./output.js";
 import {
@@ -18,6 +19,7 @@ import {
   writePlan,
   type InstrumentationPlan,
   type ModelPlan,
+  type PlanMode,
 } from "./plan.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import type { ProjectMatch, WhoAmI } from "./session.js";
@@ -120,9 +122,18 @@ export async function prepareSetup(input: {
   }
   const answers = stringMap(dna.answers);
   const planTier = typeof dna.plan_tier === "string" ? dna.plan_tier : selected.org.planTier;
+  const instrumentation = detectInstrumentation(dir);
+  let mode: PlanMode = "instrument";
+  if (instrumentation.providers.length > 0) {
+    if (!quiet) {
+      input.io.stdout(`Existing instrumentation detected.\n${describeInstrumentation(instrumentation)}\n\n`);
+    }
+    mode = (await chooseMigration(input.io, input.flags, instrumentation)) ? "migrate" : "funnels-only";
+  }
   const view = beginRun(input.io, {
     title: "Planning",
     steps: [
+      { id: "check", label: "Checking instrumentation" },
       { id: "map", label: "Mapping routes" },
       { id: "draft", label: "Drafting the plan" },
     ],
@@ -130,6 +141,7 @@ export async function prepareSetup(input: {
     verbose: input.flags.verbose,
     tty: input.io.tty,
   });
+  view.done("check", detectionLabel(instrumentation));
 
   view.start("map");
   let journey: JourneyRead;
@@ -156,17 +168,21 @@ export async function prepareSetup(input: {
       env: input.env,
       spawnCommand: input.spawnCommand,
       scope: planScope(planTier),
+      mode,
+      existing: instrumentation,
       answers,
       journey: journey.brief,
       redact: (token) => view.redact(token),
     });
     plan = completePlan({
+      mode,
       planTier,
       projectId: selected.project.id,
       projectName: selected.project.name,
       answers,
       journey: journey.document,
       model,
+      existing: instrumentation,
     });
   } catch (err) {
     const failure = describe(err);
@@ -176,18 +192,31 @@ export async function prepareSetup(input: {
   view.done("draft");
 
   if (!quiet) input.io.stdout(`${renderPlan(plan)}\n\n`);
-  if (!input.flags.yes) {
-    const answer = (await ask(input.io, "Approve this plan? ")).toLowerCase();
-    if (answer !== "yes" && answer !== "y") {
-      fs.rmSync(path.join(dir, PLAN_FILE), { force: true });
-      clearInstrumentation(dir);
-      return stop(input.io, quiet, "The plan was not approved.");
-    }
-  }
   writePlan(dir, plan);
   const completed: InstrumentStep[] = ["plan"];
   saveInstrumentation(dir, { projectId: selected.project.id, completed, journey });
   return { dir, config, client, plan, journey, completed, resumed: false };
+}
+
+async function chooseMigration(
+  io: IO,
+  flags: GlobalFlags,
+  detection: InstrumentationDetection,
+): Promise<boolean> {
+  const names = detection.providers.map((provider) => provider.name).join(", ");
+  if (flags.yes) return true;
+  const answer = (
+    await ask(
+      io,
+      `Found ${names}. Migrate this repository to Helix Cauldron? Answer yes to replace it and fill gaps, or no to keep it and only save funnels: `,
+    )
+  ).toLowerCase();
+  return answer === "yes" || answer === "y";
+}
+
+function detectionLabel(detection: InstrumentationDetection): string {
+  if (detection.providers.length === 0) return detection.cauldron ? "Cauldron only" : "None found";
+  return detection.providers.map((provider) => provider.name).join(", ");
 }
 
 async function resumePlan(input: {
@@ -249,6 +278,8 @@ async function draftPlan(input: {
   env: NodeJS.ProcessEnv;
   spawnCommand?: SpawnCommand;
   scope: "core" | "full";
+  mode: PlanMode;
+  existing: InstrumentationDetection;
   answers: Record<string, string>;
   journey: string;
   redact: (token: string) => void;
@@ -271,7 +302,9 @@ async function draftPlan(input: {
       clearEnv: launch.clearEnv,
       token,
       prompt: planBrief({
+        mode: input.mode,
         scope: input.scope,
+        existing: input.existing,
         answers: input.answers,
         journey: input.journey,
         planFile: PLAN_FILE,

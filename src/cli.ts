@@ -485,6 +485,7 @@ async function init(
   client = prepared.client;
   const projectId = prepared.config.projectId;
   if (!projectId) throw new Error("No project selected.");
+  const instrumenting = plan.mode !== "funnels-only";
   const completed = new Set<InstrumentStep>(prepared.completed);
   const lookup = options.lookupBin ?? whichBin;
   const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
@@ -499,7 +500,9 @@ async function init(
   };
   const view = beginRun(io, {
     title: "Instrumenting",
-    steps: INIT_STEPS,
+    steps: instrumenting
+      ? INIT_STEPS
+      : INIT_STEPS.filter((step) => step.id === "save" || step.id === "funnels"),
     json: flags.json,
     verbose: flags.verbose,
     tty: io.tty,
@@ -555,6 +558,26 @@ async function init(
     }
     remember("funnels");
     view.done("funnels");
+  }
+
+  if (!instrumenting) {
+    const text =
+      "Existing instrumentation was kept. The route map and funnels were saved. No source files were changed.";
+    emit(
+      io,
+      flags.json,
+      {
+        ok: true,
+        mode: plan.mode,
+        resumed: prepared.resumed,
+        projectId,
+        ingestUrl: null,
+        envFile: null,
+        migrated: false,
+      },
+      `\n${text}`,
+    );
+    return 0;
   }
 
   let ingestUrl = "";
@@ -652,6 +675,8 @@ async function init(
       clearEnv: launch.clearEnv,
       token,
       prompt: installBrief({
+        mode: plan.mode,
+        migration: plan.migration,
         framework,
         ingestUrl,
         journey: journey.brief,
@@ -688,13 +713,23 @@ async function init(
   }
   const text =
     code === 0
-      ? `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
+      ? plan.mode === "migrate"
+        ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
+        : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
       : `OpenCode exited ${code}.`;
   if (flags.json || code === 0) {
     emit(
       io,
       flags.json,
-      { ok: code === 0, resumed: prepared.resumed, projectId, ingestUrl, envFile: ENV_FILE },
+      {
+        ok: code === 0,
+        mode: plan.mode,
+        resumed: prepared.resumed,
+        projectId,
+        ingestUrl,
+        envFile: ENV_FILE,
+        migrated: plan.mode === "migrate" && code === 0,
+      },
       code === 0 ? `\n${text}` : text,
     );
   }

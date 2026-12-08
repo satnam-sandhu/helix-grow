@@ -68,6 +68,61 @@ test("a free plan drafts every journey, including use after the aha moment", () 
   );
 });
 
+test("funnels-only uses only the events the existing instrumentation names", () => {
+  const plan = completePlan({
+    mode: "funnels-only",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "sees the chat answer" },
+    journey,
+    model: {
+      summary: "Keep PostHog.",
+      ahaEnds: ["/chat"],
+      events: [
+        { name: "opened_app", route: "/", why: "Existing PostHog event." },
+        { name: "saw_answer", route: "/chat", why: "Existing PostHog aha." },
+      ],
+      funnels: [funnel("opened_app", "saw_answer")],
+    },
+  });
+  assert.equal(plan.mode, "funnels-only");
+  assert.equal(plan.scopeLabel, "Existing instrumentation");
+  assert.deepEqual(
+    plan.events.map((event) => event.route),
+    ["/", "/chat"],
+  );
+  assert.equal(plan.migration, undefined);
+});
+
+test("a migration plan carries the provider, gap, and event mapping", () => {
+  const plan = completePlan({
+    mode: "migrate",
+    planTier: "pro",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "sees the chat answer" },
+    journey,
+    model: {
+      ...model,
+      migration: {
+        providers: ["posthog"],
+        notes: ["Replace posthog.capture with cauldron.track."],
+        gaps: ["Deploy has no event today."],
+        eventMap: [{ from: "posthog.capture('opened_app')", to: "cauldron.track('opened_app')" }],
+      },
+    },
+    existing: {
+      providers: [{ id: "posthog", name: "PostHog", evidence: ["package.json: posthog-js"] }],
+      cauldron: false,
+    },
+  });
+  assert.equal(plan.mode, "migrate");
+  assert.equal(plan.migration.providers[0], "posthog");
+  assert.deepEqual(plan.migration.gaps, ["Deploy has no event today."]);
+  assert.equal(plan.migration.eventMap[0].to, "cauldron.track('opened_app')");
+});
+
 test("full keeps every journey even when the model names one end", () => {
   const plan = completePlan({
     planTier: "pro",
@@ -193,6 +248,6 @@ test("the plan prompt asks for every journey and a funnel bucket", () => {
   assert.match(prompt, /Scope is full instrumentation/);
   assert.match(prompt, /every journey in the map/);
   assert.match(prompt, /map missed/);
-  assert.match(prompt, /The first match wins/);
-  assert.match(prompt, /Checking server health or updating configuration afterward is retention/);
+  assert.match(prompt, /Identify the value events first/);
+  assert.match(prompt, /tend existing value by observing or managing it/);
 });

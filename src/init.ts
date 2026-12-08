@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { MigrationPlan, PlanMode } from "./plan.js";
+
 export const SDK_PACKAGE = "@helix/cauldron";
 export const SDK_SPEC = "file:.helix/cauldron";
 export const ENV_FILE = ".env.local";
@@ -179,6 +181,8 @@ function requiredText(value: unknown, name: string): string {
 }
 
 export function installBrief(input: {
+  mode?: PlanMode;
+  migration?: MigrationPlan;
   framework: string;
   ingestUrl: string;
   journey: string;
@@ -190,18 +194,35 @@ export function installBrief(input: {
       ? "This is a Next.js app. Add @helix/cauldron to transpilePackages if the bundler will not compile the local package.\n"
       : "";
   const events = input.events ?? [];
+  const migrate = input.mode === "migrate";
   const track =
     events.length > 0
       ? [
-          "Add one createClient().track call for each approved event. Do not invent events beyond this list.",
+          migrate
+            ? "Replace each existing track call with one createClient().track call. Keep existing event names where they map cleanly. Do not invent events beyond this list."
+            : "Add one createClient().track call for each approved event. Do not invent events beyond this list.",
           ...events.map(
             (event, index) =>
               `${index + 1}. ${event.name} on ${event.route || "a real user action"}. Journey: ${event.journey}. ${event.why}`,
           ),
         ]
       : [
-          "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
+          migrate
+            ? "Replace the existing track calls with createClient().track. Use the Rhumb journey map below to choose the user actions. Do not invent product events beyond that list."
+            : "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
         ];
+  const migration = migrate
+    ? [
+        "This repository already has instrumentation. Replace it with @helix/cauldron; do not leave both SDKs recording the same action.",
+        `Providers to migrate: ${input.migration?.providers.join(", ") || "the detected instrumentation"}.`,
+        ...(input.migration?.notes ?? []).map((note) => `Migration note: ${note}`),
+        ...(input.migration?.gaps ?? []).map((gap) => `Gap to fill: ${gap}`),
+        ...(input.migration?.eventMap ?? []).map(
+          (mapping) => `Replace: ${mapping.from} -> ${mapping.to}`,
+        ),
+        "Remove the old SDK imports and dependencies when they are no longer used.",
+      ]
+    : [];
   return [
     "Install Helix Cauldron in this repository.",
     "The package @helix/cauldron is already on disk at .helix/cauldron and package.json depends on file:.helix/cauldron.",
@@ -209,6 +230,7 @@ export function installBrief(input: {
     `Call createClient once at startup with key: process.env.${names.key} and host: process.env.${names.host}.`,
     `${names.key} and ${names.host} are already in .env.local. Do not open, read, or edit .env, .env.local, or any other env file.`,
     "Do not rename these variables. Do not paste the key or the host into source. Do not write them into .env.example.",
+    ...migration,
     ...track,
     input.journey,
     `The ingest host for this project is ${input.ingestUrl}.`,
