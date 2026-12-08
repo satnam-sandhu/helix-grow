@@ -444,6 +444,7 @@ async function doctor(
 
 const INIT_STEPS = [
   { id: "save", label: "Saving the route map" },
+  { id: "funnels", label: "Saving funnels" },
   { id: "analytics", label: "Setting up analytics" },
   { id: "sdk", label: "Adding the SDK" },
   { id: "install", label: "Installing packages" },
@@ -529,6 +530,31 @@ async function init(
     }
     remember("journey");
     view.done("save");
+  }
+
+  if (completed.has("funnels")) {
+    view.skip("funnels", "Already saved");
+  } else {
+    view.start("funnels");
+    try {
+      if (!plan.funnels || plan.funnels.length === 0) {
+        throw new Error("The approved plan has no funnels.");
+      }
+      await client.post(`/projects/${projectId}/grow/funnels`, {
+        source: "init",
+        funnels: plan.funnels.map((funnel) => ({
+          bucket: funnel.bucket,
+          label: funnel.label,
+          note: funnel.note,
+          steps: funnel.steps,
+        })),
+      });
+    } catch (err) {
+      if (err instanceof ApiError) return stop("funnels", new Error(funnelError(err)));
+      return stop("funnels", err);
+    }
+    remember("funnels");
+    view.done("funnels");
   }
 
   let ingestUrl = "";
@@ -699,6 +725,14 @@ async function signedIn(
       fetchImpl: options.fetchImpl,
     }),
   };
+}
+
+function funnelError(err: ApiError): string {
+  if (err.message.includes("catalog_ambiguous") || err.message.toLowerCase().includes("more than one")) {
+    return err.message;
+  }
+  if (err.status === 409) return err.message;
+  return "The funnels were not saved.";
 }
 
 function frameworkName(framework: string): string {

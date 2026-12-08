@@ -5,7 +5,7 @@ import type { JourneyRead } from "./rhumb.js";
 
 export const CHECKPOINT_FILE = ".helix/grow-checkpoint.json";
 
-export const INSTRUMENT_STEPS = ["plan", "journey", "analytics", "sdk", "install", "track"] as const;
+export const INSTRUMENT_STEPS = ["plan", "journey", "funnels", "analytics", "sdk", "install", "track"] as const;
 
 export type InstrumentStep = (typeof INSTRUMENT_STEPS)[number];
 

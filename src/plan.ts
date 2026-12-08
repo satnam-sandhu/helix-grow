@@ -10,6 +10,19 @@ export type PlanEvent = {
   why: string;
 };
 
+export type PlanFunnelStep = {
+  event: string;
+  label: string;
+  role: "entry" | "connecting" | "aha";
+};
+
+export type PlanFunnel = {
+  bucket: "activation" | "acquisition" | "monetization" | "retention";
+  label: string;
+  note?: string;
+  steps: PlanFunnelStep[];
+};
+
 export type InstrumentationPlan = {
   scope: "core" | "full";
   scopeLabel: string;
@@ -19,18 +32,27 @@ export type InstrumentationPlan = {
   summary: string;
   answers: Record<string, string>;
   events: PlanEvent[];
+  funnels: PlanFunnel[];
 };
 
 export type ModelPlan = {
   summary?: string;
   ahaEnds?: string[];
   events?: { name?: string; route?: string; why?: string }[];
+  funnels?: {
+    bucket?: string;
+    label?: string;
+    note?: string;
+    steps?: { event?: string; label?: string; role?: string }[];
+  }[];
 };
+
+const FUNNEL_BUCKETS = ["activation", "acquisition", "monetization", "retention"] as const;
 
 type JourneyPath = { end: string; steps: string[] };
 
-export function planScope(planTier: string | undefined): "core" | "full" {
-  return planTier && planTier !== "free" ? "full" : "core";
+export function planScope(_planTier: string | undefined): "core" | "full" {
+  return "full";
 }
 
 export function planBrief(input: {
@@ -42,31 +64,31 @@ export function planBrief(input: {
   const dna = Object.entries(input.answers)
     .map(([key, value]) => `${key}: ${value}`)
     .join("\n");
-  const scope =
-    input.scope === "core"
-      ? [
-          "Scope is core instrumentation.",
-          "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
-          "A journey is one inbound path to an end.",
-          "Name every journey that reaches the aha moment, including journeys you only find in the source. Cover every step on those paths.",
-          "Leave out journeys that do not reach the aha moment.",
-        ]
-      : [
-          "Scope is full instrumentation.",
-          "A journey is one inbound path to an end.",
-          "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
-        ];
+  const scope = [
+    "Scope is full instrumentation.",
+    "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
+    "A journey is one inbound path to an end.",
+    "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
+    "Include journeys after the aha moment, such as monitoring and configuration.",
+  ];
   return [
     "Write an instrumentation plan for this repository.",
     "Do not edit application source, package.json, lockfiles, or env files.",
     `Write only ${input.planFile}.`,
-    'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"..."}]}',
+    'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"..."}],"funnels":[{"bucket":"activation","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry"},{"event":"snake_name","label":"...","role":"connecting"},{"event":"snake_name","label":"...","role":"aha"}]}]}',
     "ahaEnds are the routes that are the aha moment. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
     "events name the track call for a route and why a user reaches it.",
     "The Rhumb map is a head start. Cover every route it lists so you do not re-read those files.",
-    "Also read the source for journeys the map does not contain, especially the path to the aha moment.",
+    "Also read the source for journeys the map does not contain, including journeys after the aha moment.",
     "When the map is empty or Rhumb failed, read the source and name the real user actions.",
     ...scope,
+    "Classify every journey as one funnel. The first match wins.",
+    "activation: the core journey that ends at the aha moment. Example: install the SDK, connect a repo, deploy a server. Deploy is the aha. Steps on the way to that first success stay in this funnel.",
+    "acquisition: how someone arrives before they are using the product (visit, invite, signup).",
+    "monetization: paying (pricing, checkout, subscribe).",
+    "retention: every other journey after the aha. That includes coming back to repeat the core action, and additional features that give someone a reason to return. The first deploy is activation. Checking server health or updating configuration afterward is retention. A later deploy is retention too.",
+    "A bucket may be empty. Name at least one funnel.",
+    "Each funnel step event is one of the event names in this plan. The first step role is entry, the last is aha, and every step between them is connecting. Use two to twelve steps.",
     "",
     "Product DNA",
     dna.length > 0 ? dna : "(no answers)",
@@ -106,6 +128,7 @@ export function completePlan(input: {
   if (events.length === 0) {
     throw new Error("OpenCode did not name any events.");
   }
+  const funnels = funnelsFromModel(input.model, new Set(events.map((event) => event.name)));
   return {
     scope,
     scopeLabel: scope === "core" ? "Core instrumentation" : "Full instrumentation",
@@ -115,6 +138,7 @@ export function completePlan(input: {
     summary,
     answers: input.answers,
     events,
+    funnels,
   };
 }
 
@@ -137,6 +161,16 @@ export function renderPlan(plan: InstrumentationPlan): string {
     lines.push(`     ${event.journey}`);
     lines.push(`     ${event.why}`);
   });
+  lines.push("", "Funnels");
+  for (const bucket of FUNNEL_BUCKETS) {
+    const group = plan.funnels.filter((funnel) => funnel.bucket === bucket);
+    lines.push(`  ${bucket}  ${group.length === 1 ? "1 funnel" : `${group.length} funnels`}`);
+    for (const funnel of group) {
+      const steps = funnel.steps.map((step) => step.event).join(" -> ");
+      lines.push(`    ${funnel.label}`);
+      lines.push(`      ${steps}`);
+    }
+  }
   return lines.join("\n");
 }
 
@@ -151,6 +185,7 @@ export function writePlan(dir: string, plan: InstrumentationPlan): string {
     projectName: plan.projectName,
     summary: plan.summary,
     events: plan.events,
+    funnels: plan.funnels,
   };
   fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
   return file;
@@ -173,6 +208,8 @@ export function readApprovedPlan(dir: string): InstrumentationPlan | null {
   if (typeof body.projectName !== "string" || body.projectName.length === 0) return null;
   const events = approvedEvents(body.events);
   if (events.length === 0) return null;
+  const funnels = approvedFunnels(body.funnels, new Set(events.map((event) => event.name)));
+  if (funnels.length === 0) return null;
   const planTier = typeof body.planTier === "string" && body.planTier.length > 0 ? body.planTier : "free";
   const summary = typeof body.summary === "string" ? body.summary : "";
   return {
@@ -184,7 +221,71 @@ export function readApprovedPlan(dir: string): InstrumentationPlan | null {
     summary,
     answers: {},
     events,
+    funnels,
   };
+}
+
+function funnelsFromModel(model: ModelPlan, eventNames: Set<string>): PlanFunnel[] {
+  const raw = Array.isArray(model.funnels) ? model.funnels : [];
+  if (raw.length === 0) {
+    throw new Error("OpenCode did not name any funnels.");
+  }
+  return raw.map((funnel) => parseFunnel(funnel, eventNames));
+}
+
+function approvedFunnels(value: unknown, eventNames: Set<string>): PlanFunnel[] {
+  if (!Array.isArray(value) || value.length === 0) return [];
+  const funnels: PlanFunnel[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") return [];
+    try {
+      funnels.push(parseFunnel(item as NonNullable<ModelPlan["funnels"]>[number], eventNames));
+    } catch {
+      return [];
+    }
+  }
+  return funnels;
+}
+
+function parseFunnel(
+  funnel: NonNullable<ModelPlan["funnels"]>[number],
+  eventNames: Set<string>,
+): PlanFunnel {
+  const bucket = typeof funnel.bucket === "string" ? funnel.bucket.trim() : "";
+  if (!FUNNEL_BUCKETS.includes(bucket as PlanFunnel["bucket"])) {
+    throw new Error(`OpenCode used an unknown funnel bucket${bucket ? `: ${bucket}` : ""}.`);
+  }
+  const label = typeof funnel.label === "string" ? funnel.label.trim() : "";
+  if (!label) throw new Error("OpenCode named a funnel without a label.");
+  const steps = Array.isArray(funnel.steps) ? funnel.steps : [];
+  if (steps.length < 2 || steps.length > 12) {
+    throw new Error(`OpenCode named a funnel with ${steps.length} steps.`);
+  }
+  const seen = new Set<string>();
+  const parsed: PlanFunnelStep[] = steps.map((step) => {
+    const event = typeof step.event === "string" ? step.event.trim() : "";
+    if (!event || !eventNames.has(event)) {
+      throw new Error("OpenCode named a funnel event that is not in the plan.");
+    }
+    if (seen.has(event)) throw new Error(`OpenCode repeated ${event} in one funnel.`);
+    seen.add(event);
+    let role: PlanFunnelStep["role"];
+    if (step.role === "entry" || step.role === "connecting" || step.role === "aha") role = step.role;
+    else if (step.role === undefined || step.role === "") role = "connecting";
+    else throw new Error(`OpenCode used an unknown step role: ${step.role}.`);
+    const stepLabel = typeof step.label === "string" && step.label.trim().length > 0 ? step.label.trim() : event;
+    return { event, label: stepLabel, role };
+  });
+  if (parsed[0].role !== "entry") throw new Error("OpenCode did not start a funnel with an entry step.");
+  if (parsed[parsed.length - 1].role !== "aha") throw new Error("OpenCode did not end a funnel with an aha step.");
+  if (parsed.filter((step) => step.role === "entry").length !== 1) {
+    throw new Error("OpenCode named more than one entry step.");
+  }
+  if (parsed.filter((step) => step.role === "aha").length !== 1) {
+    throw new Error("OpenCode named more than one aha step.");
+  }
+  const note = typeof funnel.note === "string" && funnel.note.trim().length > 0 ? funnel.note.trim() : undefined;
+  return { bucket: bucket as PlanFunnel["bucket"], label, note, steps: parsed };
 }
 
 function approvedEvents(value: unknown): PlanEvent[] {

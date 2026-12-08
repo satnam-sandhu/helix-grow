@@ -16,17 +16,33 @@ const journey = {
   ],
 };
 
+function funnel(entry, aha, bucket = "activation", label = "Core journey") {
+  return {
+    bucket,
+    label,
+    steps: [
+      { event: entry, label: "Start", role: "entry" },
+      { event: aha, label: "Finish", role: "aha" },
+    ],
+  };
+}
+
 const model = {
   summary: "The aha is seeing the chat answer, which is not the word chat.",
   ahaEnds: ["/chat"],
   events: [
     { name: "opened_app", route: "/", why: "The path starts here." },
     { name: "saw_answer", route: "/chat", why: "The user sees the answer." },
-    { name: "opened_settings", route: "/settings", why: "This journey does not reach the aha." },
+    { name: "opened_settings", route: "/settings", why: "The user changes a setting after the first success." },
+    { name: "checked_health", route: "/health", why: "The user checks server health after the first deploy." },
+  ],
+  funnels: [
+    funnel("opened_app", "saw_answer", "activation", "Signup to first answer"),
+    funnel("opened_settings", "checked_health", "retention", "Check server health"),
   ],
 };
 
-test("core keeps every step on journeys that reach the aha end", () => {
+test("a free plan drafts every journey, including use after the aha moment", () => {
   const plan = completePlan({
     planTier: "free",
     projectId: "proj_1",
@@ -35,14 +51,21 @@ test("core keeps every step on journeys that reach the aha end", () => {
     journey,
     model,
   });
-  assert.equal(plan.scope, "core");
+  assert.equal(plan.scope, "full");
   assert.deepEqual(
     plan.events.map((event) => event.route),
-    ["/", "/chat", "/login"],
+    ["/", "/chat", "/settings", "/health", "/login"],
   );
   assert.equal(plan.events[1].name, "saw_answer");
-  assert.match(plan.events[2].why, /journey to the aha moment/);
-  assert.equal(plan.events[2].name, "login");
+  assert.equal(plan.events.find((event) => event.route === "/login").name, "login");
+  assert.deepEqual(
+    plan.funnels.map((item) => item.bucket),
+    ["activation", "retention"],
+  );
+  assert.deepEqual(
+    plan.funnels[1].steps.map((step) => step.event),
+    ["opened_settings", "checked_health"],
+  );
 });
 
 test("full keeps every journey even when the model names one end", () => {
@@ -57,7 +80,7 @@ test("full keeps every journey even when the model names one end", () => {
   assert.equal(plan.scope, "full");
   assert.deepEqual(
     plan.events.map((event) => event.route),
-    ["/", "/chat", "/settings", "/login"],
+    ["/", "/chat", "/settings", "/health", "/login"],
   );
   assert.equal(plan.events.find((event) => event.route === "/settings").name, "opened_settings");
   assert.equal(plan.events.find((event) => event.route === "/login").name, "login");
@@ -78,16 +101,17 @@ test("a route the map missed stays on the plan", () => {
         { name: "saw_answer", route: "/chat", why: "The user sees the answer." },
         { name: "edited_page", route: "/doc/:id", why: "The user edits the current page." },
       ],
+      funnels: [funnel("opened_app", "edited_page")],
     },
   });
   assert.deepEqual(
     plan.events.map((event) => event.route),
-    ["/", "/chat", "/doc/:id", "/login"],
+    ["/", "/chat", "/doc/:id", "/login", "/settings"],
   );
   assert.equal(plan.events.find((event) => event.route === "/doc/:id").why, "The user edits the current page.");
 });
 
-test("core keeps the model's events when the aha end is not on the map", () => {
+test("a route the map missed stays beside the mapped journeys", () => {
   const plan = completePlan({
     planTier: "free",
     projectId: "proj_1",
@@ -97,12 +121,16 @@ test("core keeps the model's events when the aha end is not on the map", () => {
     model: {
       summary: "Rhumb did not extract the editor.",
       ahaEnds: ["/doc/:id"],
-      events: [{ name: "edited_page", route: "/doc/:id", why: "The user edits the current page." }],
+      events: [
+        { name: "edited_page", route: "/doc/:id", why: "The user edits the current page." },
+        { name: "saved_page", route: "/doc/:id/save", why: "The user saves the page." },
+      ],
+      funnels: [funnel("edited_page", "saved_page")],
     },
   });
   assert.deepEqual(
     plan.events.map((event) => event.route),
-    ["/doc/:id"],
+    ["/doc/:id", "/doc/:id/save", "/", "/chat", "/login", "/settings"],
   );
 });
 
@@ -114,29 +142,57 @@ test("an empty model still fails", () => {
         projectId: "proj_1",
         projectName: "Nitro Stack",
         answers: { aha_moment: "sees the chat answer" },
-        journey,
+        journey: { projects: [] },
         model: { summary: "unsure", ahaEnds: ["/missing"], events: [] },
       }),
     /did not name any events/,
   );
 });
 
-test("the plan prompt asks OpenCode to cover journeys, not a letter match", () => {
-  const core = planBrief({
-    scope: "core",
-    answers: { aha_moment: "sees the chat answer" },
-    journey: "Rhumb journey map.",
-    planFile: ".helix/grow-plan.json",
-  });
-  assert.match(core, /will not match a route letter for letter/);
-  assert.match(core, /every journey that reaches the aha moment/);
-  const full = planBrief({
+test("a funnel event that is not in the plan is rejected", () => {
+  assert.throws(
+    () =>
+      completePlan({
+        planTier: "free",
+        projectId: "proj_1",
+        projectName: "Nitro Stack",
+        answers: {},
+        journey,
+        model: {
+          events: model.events,
+          funnels: [funnel("opened_app", "not_in_the_plan")],
+        },
+      }),
+    /not in the plan/,
+  );
+});
+
+test("an empty funnel list is rejected", () => {
+  assert.throws(
+    () =>
+      completePlan({
+        planTier: "free",
+        projectId: "proj_1",
+        projectName: "Nitro Stack",
+        answers: {},
+        journey,
+        model: { events: model.events, funnels: [] },
+      }),
+    /did not name any funnels/,
+  );
+});
+
+test("the plan prompt asks for every journey and a funnel bucket", () => {
+  const prompt = planBrief({
     scope: "full",
     answers: { aha_moment: "sees the chat answer" },
     journey: "Rhumb journey map.",
     planFile: ".helix/grow-plan.json",
   });
-  assert.match(full, /every journey in the map/);
-  assert.match(core, /only find in the source/);
-  assert.match(full, /map missed/);
+  assert.match(prompt, /will not match a route letter for letter/);
+  assert.match(prompt, /Scope is full instrumentation/);
+  assert.match(prompt, /every journey in the map/);
+  assert.match(prompt, /map missed/);
+  assert.match(prompt, /The first match wins/);
+  assert.match(prompt, /Checking server health or updating configuration afterward is retention/);
 });

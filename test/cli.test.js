@@ -67,8 +67,31 @@ function writeDraft(cwd, body) {
           { name: "opened_app", route: "/", why: "The path to the answer starts here." },
           { name: "saw_answer", route: "/chat", why: "The user sees the chat answer." },
         ],
+        funnels: [sampleFunnel("opened_app", "saw_answer")],
       },
     ),
+  );
+}
+
+function sampleFunnel(entry, aha, bucket = "activation", label = "Open to answer") {
+  return {
+    bucket,
+    label,
+    steps: [
+      { event: entry, label: "Start", role: "entry" },
+      { event: aha, label: "Finish", role: "aha" },
+    ],
+  };
+}
+
+function savedFunnels(body, status = 201) {
+  return json(
+    body ?? {
+      catalog_id: "grow",
+      saved: [{ funnel_id: "grow-open", bucket: "activation", action: "created" }],
+      skipped: [],
+    },
+    status,
   );
 }
 
@@ -136,6 +159,7 @@ test("init drafts from source when rhumb fails", async () => {
       if (href.endsWith("/auth/me")) return json(mePayload());
       if (href.endsWith("/product-dna")) return json(dnaPayload());
       if (href.endsWith("/journeys")) return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
       if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
       if (href.endsWith("/cauldron/keys")) {
         return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
@@ -155,7 +179,11 @@ test("init drafts from source when rhumb fails", async () => {
         writeDraft(options.cwd, {
           summary: "Read from source.",
           ahaEnds: ["/doc/:id"],
-          events: [{ name: "edited_page", route: "/doc/:id", why: "The user edits the current page." }],
+          events: [
+            { name: "opened_doc", route: "/doc", why: "The user opens a document." },
+            { name: "edited_page", route: "/doc/:id", why: "The user edits the current page." },
+          ],
+          funnels: [sampleFunnel("opened_doc", "edited_page", "retention", "Edit after opening")],
         });
         return { code: 0 };
       }
@@ -170,7 +198,7 @@ test("init drafts from source when rhumb fails", async () => {
   const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
   assert.deepEqual(
     saved.events.map((event) => event.route),
-    ["/doc/:id"],
+    ["/doc", "/doc/:id"],
   );
 });
 
@@ -203,6 +231,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     if (href.endsWith("/journeys")) {
       return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
     }
+    if (href.endsWith("/grow/funnels")) return savedFunnels();
     if (href.endsWith("/cauldron/stream")) {
       return json({ stream_id: "stream_1", ingest_url: "http://ingest.test" });
     }
@@ -264,8 +293,9 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   const instrumented = spawned.find((call) => call.command === "opencode" && !planPrompt(call.args));
   assert.ok(spawned.indexOf(drafted) < spawned.indexOf(installed));
   assert.deepEqual(installed.args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
-  assert.match(drafted.args.at(-1), /every journey that reaches the aha moment/);
+  assert.match(drafted.args.at(-1), /Name every journey in the map/);
   assert.match(drafted.args.at(-1), /will not match a route letter for letter/);
+  assert.match(drafted.args.at(-1), /Checking server health or updating configuration afterward is retention/);
   assert.equal(instrumented.command, "opencode");
   assert.deepEqual(instrumented.args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
   assert.equal(instrumented.args[4], "anthropic/claude-sonnet-4-6");
@@ -286,10 +316,18 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   const output = io.out.join("");
   assert.doesNotMatch(output, /Instrumentation plan/);
   const savedPlan = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
-  assert.equal(savedPlan.scope, "core");
+  assert.equal(savedPlan.scope, "full");
   assert.deepEqual(
     savedPlan.events.map((event) => event.route),
     ["/", "/chat"],
+  );
+  const funnelPost = seen.find((call) => call.href.endsWith("/grow/funnels"));
+  assert.ok(funnelPost);
+  const posted = JSON.parse(funnelPost.body);
+  assert.equal(posted.source, "init");
+  assert.deepEqual(
+    posted.funnels[0].steps.map((step) => step.event),
+    ["opened_app", "saw_answer"],
   );
   assert.doesNotMatch(output, /OPENCODE TRACE/);
   assert.doesNotMatch(output, /npm http fetch/);
@@ -350,6 +388,7 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
   const text = io.out.join("");
   const labels = [
     "Saving the route map",
+    "Saving funnels",
     "Setting up analytics",
     "Adding the SDK",
     "Installing packages",
@@ -362,7 +401,7 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
     assert.ok(next > at, label);
     at = next;
   }
-  assert.match(text, /Core instrumentation/);
+  assert.match(text, /Full instrumentation/);
   assert.match(text, /Projects with Product DNA complete/);
   assert.doesNotMatch(text, /\d  Draft/);
   assert.match(text, /OpenCode finished/);
@@ -528,6 +567,7 @@ function initFetch(url) {
   if (href.endsWith("/journeys")) {
     return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
   }
+  if (href.endsWith("/grow/funnels")) return savedFunnels();
   if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1", ingest_url: "http://ingest.test" });
   if (href.endsWith("/cauldron/keys")) {
     return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
@@ -740,6 +780,7 @@ test("init on a paid organization plans every journey and then instruments", asy
       if (href.endsWith("/auth/me")) return json(mePayload("pro"));
       if (href.endsWith("/product-dna")) return json(dnaPayload("pro"));
       if (href.endsWith("/journeys")) return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
       if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
       if (href.endsWith("/cauldron/keys")) {
         return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
@@ -757,6 +798,7 @@ test("init on a paid organization plans every journey and then instruments", asy
           summary: "Every journey.",
           ahaEnds: ["/chat"],
           events: [{ name: "saw_answer", route: "/chat", why: "The chat answer." }],
+          funnels: [sampleFunnel("saw_answer", "deploy", "activation", "Answer then deploy")],
         });
         return { code: 0 };
       }
@@ -805,6 +847,7 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { vite: "6.0.0" } }));
   let streamCalls = 0;
   const journeyPosts = [];
+  const funnelPosts = [];
   const fetchImpl = async (url, request) => {
     const href = String(url);
     if (href.endsWith("/auth/me")) return json(mePayload());
@@ -815,6 +858,10 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
         return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
       }
       return json({ id: null, document: null });
+    }
+    if (href.endsWith("/grow/funnels")) {
+      funnelPosts.push(request?.body);
+      return savedFunnels();
     }
     if (href.endsWith("/cauldron/stream")) {
       streamCalls += 1;
@@ -856,8 +903,9 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
   assert.deepEqual(firstSpawned, ["rhumb", "opencode"]);
   assert.equal(fs.existsSync(path.join(root, ".env.local")), false);
   const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
-  assert.deepEqual(checkpoint.runs[0].completed, ["plan", "journey"]);
+  assert.deepEqual(checkpoint.runs[0].completed, ["plan", "journey", "funnels"]);
   assert.equal(journeyPosts.length, 1);
+  assert.equal(funnelPosts.length, 1);
 
   const secondSpawned = [];
   const questions = [];
@@ -883,6 +931,7 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
   assert.doesNotMatch(second.out.join(""), /Select a project/);
   assert.doesNotMatch(second.out.join(""), /Answer yes or no/);
   assert.equal(journeyPosts.length, 1);
+  assert.equal(funnelPosts.length, 1);
   assert.equal(streamCalls, 2);
   assert.deepEqual(
     secondSpawned.map((call) => call.command),
@@ -918,7 +967,9 @@ test("init resumes a saved plan when the journey is already stored", async () =>
       summary: "Saved earlier.",
       events: [
         { name: "home_viewed", route: "/home", journey: "/ -> /home", why: "A teammate lands on home." },
+        { name: "invite_sent", route: "/invite", journey: "/home -> /invite", why: "A teammate sends an invite." },
       ],
+      funnels: [sampleFunnel("home_viewed", "invite_sent", "acquisition", "Invite a teammate")],
     }),
   );
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "outline", dependencies: { vite: "6.0.0" } }));
@@ -937,6 +988,7 @@ test("init resumes a saved plan when the journey is already stored", async () =>
       if (href.endsWith("/journeys") && !request?.body) {
         return json({ id: "journey_1", source: "init", document: JSON.parse(journeyStdout()) });
       }
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
       if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
       if (href.endsWith("/cauldron/keys")) {
         return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
@@ -967,6 +1019,58 @@ test("init resumes a saved plan when the journey is already stored", async () =>
   const body = JSON.parse(io.out.join(""));
   assert.equal(body.resumed, true);
   assert.equal(body.ok, true);
+});
+
+test("init prints catalog ids when funnel upload is ambiguous", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-funnels-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/auth/me")) return json(mePayload());
+      if (href.endsWith("/product-dna")) return json(dnaPayload());
+      if (href.endsWith("/journeys")) return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+      if (href.endsWith("/grow/funnels")) {
+        return savedFunnels(
+          {
+            error: "catalog_ambiguous",
+            detail: "This project has more than one analytics catalog: cat_a, cat_b",
+            catalog_ids: ["cat_a", "cat_b"],
+          },
+          409,
+        );
+      }
+      if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) return json(gatewayToken());
+      return new Response("nope", { status: 404 });
+    },
+    lookupBin: async (name) => (name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null),
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  assert.match(io.out.join(""), /cat_a, cat_b/);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
+  assert.deepEqual(checkpoint.runs[0].completed, ["plan", "journey"]);
+  assert.equal(fs.existsSync(path.join(root, ".env.local")), false);
 });
 
 function json(body, status = 200) {
