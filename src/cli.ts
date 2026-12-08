@@ -14,6 +14,12 @@ import {
   type GrowConfig,
 } from "./config.js";
 import { saveInstrumentation, type InstrumentStep } from "./checkpoint.js";
+import {
+  findExperiment,
+  formatExperiment,
+  formatExperimentList,
+  parseExperimentList,
+} from "./experiments.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import {
@@ -86,7 +92,9 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     parsed.kind === "project-list" ||
     parsed.kind === "project-use" ||
     parsed.kind === "doctor" ||
-    parsed.kind === "init"
+    parsed.kind === "init" ||
+    parsed.kind === "exp-list" ||
+    parsed.kind === "exp-show"
   ) {
     config = await refreshSession(config, file, apiUrl, options.fetchImpl);
   }
@@ -116,7 +124,9 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
+        return await experimentList(io, parsed.flags, client, config);
       case "exp-show":
+        return await experimentShow(io, parsed.flags, client, config, parsed.id);
       case "exp-select":
       case "exp-implement":
         return later(io, parsed.flags, "experiments");
@@ -737,6 +747,42 @@ function requiredField(body: Record<string, unknown>, name: string): string {
     throw new Error(`Helix response is missing ${name}.`);
   }
   return value.trim();
+}
+
+async function experimentList(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+): Promise<number> {
+  const projectId = requireProject(config);
+  const cards = parseExperimentList(await client.get(`/projects/${projectId}/experiments`));
+  emit(io, flags.json, { cards }, formatExperimentList(cards));
+  return 0;
+}
+
+async function experimentShow(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+  code: string,
+): Promise<number> {
+  const projectId = requireProject(config);
+  const cards = parseExperimentList(await client.get(`/projects/${projectId}/experiments`));
+  const card = findExperiment(cards, code);
+  if (!card) {
+    throw new Error(`No experiment ${code.trim().toUpperCase()}. Run grow exp list.`);
+  }
+  emit(io, flags.json, { card }, formatExperiment(card));
+  return 0;
+}
+
+function requireProject(config: GrowConfig): string {
+  if (!config.projectId) {
+    throw new Error("No project selected. Run grow project use <id>.");
+  }
+  return config.projectId;
 }
 
 function later(io: IO, flags: GlobalFlags, kind: "status" | "experiments"): number {

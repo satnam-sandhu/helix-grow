@@ -8,15 +8,16 @@ export type PhaseNotice = {
 const INIT = [
   "grow init is Phase 1, and it is not built yet.",
   "When it ships, it asks the engine for a Helix Cauldron stream and tracking key for the active project if one does not exist, then OpenCode installs the Cauldron SDK so the app sends events to Cauldron ingest.",
-  "It does not install PostHog. GrowthBook is later, after experiments.",
+  "It does not install PostHog. Experiments are Cauldron exposure events. The engine computes lift.",
   "Phase 0 is ready now: grow login, grow project use, grow doctor.",
 ].join("\n");
 
 const EXPERIMENTS = [
-  "Experiment commands are Phase 2, and they are not built yet.",
-  "grow exp implement will draft and save its own plan, then resume from the last finished step. It does not reuse the instrumentation plan.",
-  "It waits until the engine can read Cauldron metrics for the instrumented project.",
-  "The implement path ships Cauldron events. GrowthBook is not part of Phase 2.",
+  "grow exp implement is not built yet.",
+  "grow exp list and grow exp show read the cards the suggestion agent already stored.",
+  "An id such as A1 resolves to that card's int_id. I is the letter for acquisition.",
+  "Implement will draft its own plan for that one card, then resume after the last finished step.",
+  "The app selects the variant. Cauldron records the exposure. The engine computes lift.",
 ].join("\n");
 
 const STATUS = [

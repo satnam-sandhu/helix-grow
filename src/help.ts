@@ -21,11 +21,15 @@ Checks
 Install
   grow init [--install-dir <path>]  Draft a plan, approve it, then instrument. A later run resumes after the last finished step.
 
+Experiments
+  grow experiments                  Cards stored by the suggestion agent
+  grow exp list
+  grow exp show <id>                A1, R1, M1, or I1. I is acquisition
+
 Later
   grow status                       Grow run and pull request
-  grow experiments                  Phase 2 — list experiment cards
-  grow exp list | show | select
-  grow exp implement [id]           Phase 2 — after Cauldron metrics are readable
+  grow exp select <id>
+  grow exp implement [id]           After Cauldron metrics are readable
   grow implement [id]
 
 Flags

@@ -1089,3 +1089,87 @@ test("launch writes the engine model config unchanged", async () => {
   assert.equal(seen.env.ANTHROPIC_API_KEY, undefined);
   assert.equal(seen.env.DEEPSEEK_API_KEY, undefined);
 });
+
+test("exp list and show resolve a letter code to its int id", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const cards = {
+    cards: [
+      {
+        int_id: 4,
+        code: "A1",
+        title: "Ask for a workspace name",
+        status: "ready",
+        bucket: "Activation",
+        catalog_id: "cat_1",
+        hypothesis: "A name before the tour finishes setup more often.",
+        control: "The tour starts immediately.",
+        variant: "One field, then the tour.",
+        metric: "user_signed_up → workspace_created · expect up",
+        readout: "About 2 weeks",
+      },
+      {
+        int_id: 5,
+        code: "I1",
+        title: "Shorten the invite",
+        status: "thin",
+        bucket: "Acquisition",
+        catalog_id: "cat_1",
+        hypothesis: "A shorter invite is accepted more often.",
+        control: "The current invite.",
+        variant: "One line and a button.",
+        metric: "teammate_invite_sent → teammate_invite_accepted · expect up",
+        readout: "About 10 weeks",
+        hold: "Waiting for more invites.",
+      },
+    ],
+  };
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json(cards);
+    return new Response("nope", { status: 404 });
+  };
+  const listed = capture();
+  const listCode = await run(["exp", "list"], {
+    io: listed.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(listCode, 0);
+  assert.match(listed.out.join(""), /A1\s+Activation\s+ready\s+Ask for a workspace name/);
+  assert.match(listed.out.join(""), /I1\s+Acquisition\s+thin\s+Shorten the invite/);
+
+  const shown = capture();
+  const showCode = await run(["exp", "show", "a1", "--json"], {
+    io: shown.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(showCode, 0);
+  const body = JSON.parse(shown.out.join(""));
+  assert.equal(body.card.code, "A1");
+  assert.equal(body.card.intId, 4);
+
+  const missing = capture();
+  const missingCode = await run(["exp", "show", "R1"], {
+    io: missing.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(missingCode, 1);
+  assert.match(missing.err.join(""), /No experiment R1/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
