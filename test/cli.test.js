@@ -5,12 +5,32 @@ import path from "node:path";
 import test from "node:test";
 
 import { run } from "../dist/cli.js";
+import { launchOpenCode } from "../dist/init.js";
 
 function approve(question) {
   if (question.startsWith("Select")) return Promise.resolve("1");
   if (question.startsWith("Answer")) return Promise.resolve("yes");
   if (question.startsWith("Approve")) return Promise.resolve("yes");
   return Promise.resolve("no");
+}
+
+function gatewayToken() {
+  return {
+    run_id: "run_1",
+    token: "hx_run_testtoken",
+    base_url: "http://localhost:8000/grow/proxy/v1",
+    model: "anthropic/claude-sonnet-4-6",
+    api_key_env: "ANTHROPIC_API_KEY",
+    clear_env: ["DEEPSEEK_API_KEY"],
+    opencode: {
+      anthropic: {
+        settings: {
+          baseURL: "http://localhost:8000/grow/proxy/v1",
+          apiKey: "{env:ANTHROPIC_API_KEY}",
+        },
+      },
+    },
+  };
 }
 
 function mePayload(planTier = "free") {
@@ -121,12 +141,7 @@ test("init drafts from source when rhumb fails", async () => {
         return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
       }
       if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
-        return json({
-          run_id: "run_1",
-          token: "hx_run_testtoken",
-          base_url: "http://localhost:8000/grow/proxy/v1",
-          model: "claude-sonnet-4-6",
-        });
+        return json(gatewayToken());
       }
       return new Response("nope", { status: 404 });
     },
@@ -195,12 +210,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
       return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
     }
     if (href.endsWith("/grow/gateway-token")) {
-      return json({
-        run_id: "run_1",
-        token: "hx_run_testtoken",
-        base_url: "http://localhost:8000/grow/proxy/v1",
-        model: "claude-sonnet-4-6",
-      });
+      return json(gatewayToken());
     }
     if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
     return new Response("nope", { status: 404 });
@@ -523,12 +533,7 @@ function initFetch(url) {
     return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
   }
   if (href.endsWith("/grow/gateway-token")) {
-    return json({
-      run_id: "run_1",
-      token: "hx_run_testtoken",
-      base_url: "http://localhost:8000/grow/proxy/v1",
-      model: "claude-sonnet-4-6",
-    });
+    return json(gatewayToken());
   }
   if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
   return new Response("nope", { status: 404 });
@@ -565,12 +570,7 @@ test("init does not set up analytics when the journey map is refused", async () 
         });
       }
       if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
-        return json({
-          run_id: "run_1",
-          token: "hx_run_testtoken",
-          base_url: "http://localhost:8000/grow/proxy/v1",
-          model: "claude-sonnet-4-6",
-        });
+        return json(gatewayToken());
       }
       return new Response("nope", { status: 500 });
     },
@@ -745,12 +745,7 @@ test("init on a paid organization plans every journey and then instruments", asy
         return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
       }
       if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
-        return json({
-          run_id: "run_1",
-          token: "hx_run_testtoken",
-          base_url: "http://localhost:8000/grow/proxy/v1",
-          model: "claude-sonnet-4-6",
-        });
+        return json(gatewayToken());
       }
       return new Response("nope", { status: 404 });
     },
@@ -835,12 +830,7 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
       return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
     }
     if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
-      return json({
-        run_id: "run_1",
-        token: "hx_run_testtoken",
-        base_url: "http://localhost:8000/grow/proxy/v1",
-        model: "claude-sonnet-4-6",
-      });
+      return json(gatewayToken());
     }
     return new Response("nope", { status: 404 });
   };
@@ -952,12 +942,7 @@ test("init resumes a saved plan when the journey is already stored", async () =>
         return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
       }
       if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) {
-        return json({
-          run_id: "run_1",
-          token: "hx_run_testtoken",
-          base_url: "http://localhost:8000/grow/proxy/v1",
-          model: "claude-sonnet-4-6",
-        });
+        return json(gatewayToken());
       }
       return new Response("nope", { status: 404 });
     },
@@ -1066,4 +1051,41 @@ test("doctor reports a missing session without calling whoami", async () => {
   assert.ok(body.checks.some((check) => check.name === "Cauldron stream" && check.state === "later"));
   assert.deepEqual(calls, ["http://engine.test/health"]);
   fs.rmSync(file, { force: true });
+});
+
+test("launch writes the engine model config unchanged", async () => {
+  const providers = {
+    acme: {
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: { baseURL: "http://proxy.test/v1", apiKey: "{env:ACME_API_KEY}" },
+      models: { "acme-1": { name: "acme-1" } },
+    },
+  };
+  let seen;
+  const result = await launchOpenCode({
+    cwd: os.tmpdir(),
+    env: { ANTHROPIC_API_KEY: "sk-ant-user", DEEPSEEK_API_KEY: "sk-ds-user", PATH: "/usr/bin" },
+    model: "acme/acme-1",
+    providers,
+    apiKeyEnv: "ACME_API_KEY",
+    clearEnv: ["ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"],
+    token: "hx_run_secret",
+    prompt: "install",
+    spawnCommand: async (_command, args, options) => {
+      seen = {
+        args,
+        env: options.env,
+        config: JSON.parse(fs.readFileSync(options.env.OPENCODE_CONFIG, "utf8")),
+      };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(result.code, 0);
+  assert.equal(seen.args[4], "acme/acme-1");
+  assert.equal(seen.config.model, "acme/acme-1");
+  assert.equal(seen.config.small_model, "acme/acme-1");
+  assert.deepEqual(seen.config.providers, providers);
+  assert.equal(seen.env.ACME_API_KEY, "hx_run_secret");
+  assert.equal(seen.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(seen.env.DEEPSEEK_API_KEY, undefined);
 });

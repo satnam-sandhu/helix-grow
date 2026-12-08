@@ -5,7 +5,7 @@ import type { GlobalFlags } from "./args.js";
 import { saveInstrumentation, clearInstrumentation, readInstrumentation, type InstrumentStep } from "./checkpoint.js";
 import { ApiError, createClient, type HelixClient } from "./client.js";
 import { writeConfig, type GrowConfig } from "./config.js";
-import { installRoot, launchOpenCode, type SpawnCommand } from "./init.js";
+import { installRoot, launchOpenCode, readOpenCodeLaunch, type SpawnCommand } from "./init.js";
 import type { IO } from "./output.js";
 import {
   PLAN_FILE,
@@ -258,16 +258,17 @@ async function draftPlan(input: {
   );
   const token = requiredField(gateway, "token");
   const runId = requiredField(gateway, "run_id");
-  const baseUrl = requiredField(gateway, "base_url");
-  const model = requiredField(gateway, "model");
+  const launch = readOpenCodeLaunch(gateway);
   input.redact(token);
   let result;
   try {
     result = await launchOpenCode({
       cwd: input.dir,
       env: input.env,
-      baseUrl,
-      model,
+      model: launch.model,
+      providers: launch.providers,
+      apiKeyEnv: launch.apiKeyEnv,
+      clearEnv: launch.clearEnv,
       token,
       prompt: planBrief({
         scope: input.scope,

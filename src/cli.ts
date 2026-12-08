@@ -25,6 +25,7 @@ import {
   installerCandidates,
   installBrief,
   launchOpenCode,
+  readOpenCodeLaunch,
   vendorDir,
   writePackageDependency,
   writeProjectEnv,
@@ -604,14 +605,15 @@ async function init(
     );
     const token = requiredField(gateway, "token");
     runId = requiredField(gateway, "run_id");
-    const baseUrl = requiredField(gateway, "base_url");
-    const model = requiredField(gateway, "model");
+    const launch = readOpenCodeLaunch(gateway);
     view.redact(token);
     const launched = await launchOpenCode({
       cwd: dir,
       env,
-      baseUrl,
-      model,
+      model: launch.model,
+      providers: launch.providers,
+      apiKeyEnv: launch.apiKeyEnv,
+      clearEnv: launch.clearEnv,
       token,
       prompt: installBrief({
         framework,

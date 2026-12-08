@@ -131,27 +131,51 @@ function yarnBerry(dir: string): boolean {
   }
 }
 
-export function opencodeConfig(baseUrl: string, model: string): Record<string, unknown> {
-  const selected = `anthropic/${model}`;
+export type OpenCodeLaunch = {
+  model: string;
+  providers: Record<string, unknown>;
+  apiKeyEnv: string;
+  clearEnv: string[];
+};
+
+/** The engine chooses the model. This only checks the launch document is present. */
+export function readOpenCodeLaunch(body: Record<string, unknown>): OpenCodeLaunch {
+  const model = requiredText(body.model, "model");
+  const apiKeyEnv = requiredText(body.api_key_env, "api_key_env");
+  if (!body.opencode || typeof body.opencode !== "object" || Array.isArray(body.opencode)) {
+    throw new Error("Helix response is missing opencode.");
+  }
+  const clearEnv = Array.isArray(body.clear_env)
+    ? body.clear_env.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : [];
+  return {
+    model,
+    apiKeyEnv,
+    clearEnv,
+    providers: body.opencode as Record<string, unknown>,
+  };
+}
+
+export function opencodeConfig(model: string, providers: Record<string, unknown>): Record<string, unknown> {
   return {
     $schema: "https://opencode.ai/config.json",
-    model: selected,
-    small_model: selected,
+    model,
+    small_model: model,
     agent: {
-      build: { model: selected },
+      build: { model },
     },
     agents: {
-      build: { model: selected },
+      build: { model },
     },
-    providers: {
-      anthropic: {
-        settings: {
-          baseURL: baseUrl,
-          apiKey: "{env:ANTHROPIC_API_KEY}",
-        },
-      },
-    },
+    providers,
   };
+}
+
+function requiredText(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Helix response is missing ${name}.`);
+  }
+  return value.trim();
 }
 
 export function installBrief(input: {
@@ -259,8 +283,10 @@ export const defaultSpawn = captureSpawn;
 export async function launchOpenCode(input: {
   cwd: string;
   env: NodeJS.ProcessEnv;
-  baseUrl: string;
   model: string;
+  providers: Record<string, unknown>;
+  apiKeyEnv: string;
+  clearEnv?: string[];
   token: string;
   prompt: string;
   spawnCommand?: SpawnCommand;
@@ -268,20 +294,20 @@ export async function launchOpenCode(input: {
   const run = input.spawnCommand ?? defaultSpawn;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-grow-"));
   const configFile = path.join(dir, "opencode.json");
-  fs.writeFileSync(configFile, `${JSON.stringify(opencodeConfig(input.baseUrl, input.model), null, 2)}\n`, {
+  fs.writeFileSync(configFile, `${JSON.stringify(opencodeConfig(input.model, input.providers), null, 2)}\n`, {
     mode: 0o600,
   });
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...input.env,
-    ANTHROPIC_API_KEY: input.token,
     OPENCODE_CONFIG: configFile,
   };
+  for (const name of input.clearEnv ?? []) delete env[name];
+  env[input.apiKeyEnv] = input.token;
   try {
-    return await run(
-      "opencode",
-      ["run", "--standalone", "--auto", "--model", `anthropic/${input.model}`, input.prompt],
-      { cwd: input.cwd, env },
-    );
+    return await run("opencode", ["run", "--standalone", "--auto", "--model", input.model, input.prompt], {
+      cwd: input.cwd,
+      env,
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
