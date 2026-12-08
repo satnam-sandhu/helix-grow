@@ -13,13 +13,14 @@ import {
   writeConfig,
   type GrowConfig,
 } from "./config.js";
-import { saveInstrumentation, type InstrumentStep } from "./checkpoint.js";
+import { readInstrumentation, saveInstrumentation, type InstrumentStep } from "./checkpoint.js";
 import {
   findExperiment,
   formatExperiment,
   formatExperimentList,
   parseExperimentList,
 } from "./experiments.js";
+import { readApprovedPlan } from "./plan.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import {
@@ -30,6 +31,7 @@ import {
   envNames,
   installerCandidates,
   installBrief,
+  installRoot,
   launchOpenCode,
   readOpenCodeLaunch,
   vendorDir,
@@ -93,6 +95,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     parsed.kind === "project-use" ||
     parsed.kind === "doctor" ||
     parsed.kind === "init" ||
+    parsed.kind === "sync" ||
     parsed.kind === "exp-list" ||
     parsed.kind === "exp-show"
   ) {
@@ -121,6 +124,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
         return await doctor(io, parsed.flags, client, config, options.lookupBin ?? whichBin);
       case "init":
         return await init(io, parsed.flags, client, config, env, file, apiUrl, options);
+      case "sync":
+        return await sync(io, parsed.flags, client, config);
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
@@ -734,6 +739,97 @@ async function init(
     );
   }
   return code;
+}
+
+async function sync(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+): Promise<number> {
+  if (!config.accessToken) {
+    const message = "You are not signed in. Run grow login first.";
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    else io.stderr(`${message}\n`);
+    return 1;
+  }
+  const dir = installRoot(flags.installDir, process.cwd());
+  const plan = readApprovedPlan(dir);
+  const projectId = plan?.projectId || config.projectId;
+  if (!projectId) {
+    const message = "No project to sync. Run grow init or grow project use <id> first.";
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    else io.stderr(`${message}\n`);
+    return 1;
+  }
+
+  const stored = readInstrumentation(dir, projectId);
+  const journey = stored?.journey ?? null;
+  const funnels = plan?.funnels ?? [];
+
+  const view = beginRun(io, {
+    title: "Syncing",
+    steps: [
+      { id: "journeys", label: "Syncing journeys" },
+      { id: "funnels", label: "Syncing funnels" },
+    ],
+    json: flags.json,
+    verbose: flags.verbose,
+    tty: io.tty,
+  });
+
+  const stop = (step: string, err: unknown): number => {
+    const message = err instanceof Error ? err.message : String(err);
+    view.fail(step, message, errorLog(err));
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    return 1;
+  };
+
+  if (journey && journey.document) {
+    view.start("journeys");
+    try {
+      await client.post(`/projects/${projectId}/journeys`, {
+        source: "init",
+        document: journey.document,
+      });
+      view.done("journeys");
+    } catch (err) {
+      if (err instanceof ApiError) return stop("journeys", new Error("The journey map was not synced."));
+      return stop("journeys", err);
+    }
+  } else {
+    view.skip("journeys", "No journey map in this repository");
+  }
+
+  if (funnels.length > 0) {
+    view.start("funnels");
+    try {
+      await client.post(`/projects/${projectId}/grow/funnels`, {
+        source: "init",
+        funnels: funnels.map((funnel) => ({
+          bucket: funnel.bucket,
+          label: funnel.label,
+          note: funnel.note,
+          steps: funnel.steps,
+        })),
+      });
+      view.done("funnels");
+    } catch (err) {
+      if (err instanceof ApiError) return stop("funnels", new Error(funnelError(err)));
+      return stop("funnels", err);
+    }
+  } else {
+    view.skip("funnels", "No funnels in this repository");
+  }
+
+  const syncedJourney = Boolean(journey && journey.document);
+  emit(
+    io,
+    flags.json,
+    { ok: true, projectId, journeys: syncedJourney, funnels: funnels.length },
+    `Synced${syncedJourney ? " journeys and" : ""} ${funnels.length} funnel(s).`,
+  );
+  return 0;
 }
 
 async function signedIn(

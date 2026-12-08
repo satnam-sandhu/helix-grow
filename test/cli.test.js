@@ -209,6 +209,81 @@ test("grow plan is not a command", async () => {
   assert.match(io.err.join(""), /grow init drafts the plan/);
 });
 
+test("sync pushes the saved journey map and funnels to Helix", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-sync-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const planFile = path.join(root, ".helix", "grow-plan.json");
+  fs.mkdirSync(path.dirname(planFile), { recursive: true });
+  fs.writeFileSync(
+    planFile,
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Sync test.",
+      events: [
+        { name: "opened_app", route: "/", journey: "/", why: "App opened." },
+        { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer seen." },
+      ],
+      funnels: [sampleFunnel("opened_app", "saw_answer")],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".helix", "grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "instrumentation",
+          id: "instrumentation",
+          projectId: "proj_1",
+          completed: ["plan", "journey", "funnels"],
+          journeyDocument: {
+            projects: [{ framework: "next", root: ".", ends: { "/chat": [["/", "/chat"]] }, gaps: [] }],
+          },
+          journeyBrief: "Rhumb journey map.",
+        },
+      ],
+    }),
+  );
+  const seen = [];
+  const io = capture();
+  const code = await run(["sync", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url, init) => {
+      const href = String(url);
+      seen.push({ href, body: init?.body });
+      if (href.endsWith("/journeys")) return json({ id: "journey_1" }, 201);
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
+      return new Response("nope", { status: 404 });
+    },
+  });
+  assert.equal(code, 0);
+  const journeys = seen.find((call) => call.href.endsWith("/journeys"));
+  const funnels = seen.find((call) => call.href.endsWith("/grow/funnels"));
+  assert.ok(journeys, "journeys should be pushed");
+  assert.ok(funnels, "funnels should be pushed");
+  const journeyBody = JSON.parse(journeys.body);
+  assert.equal(journeyBody.source, "init");
+  assert.equal(journeyBody.document.projects[0].framework, "next");
+  const funnelBody = JSON.parse(funnels.body);
+  assert.equal(funnelBody.source, "init");
+  assert.equal(funnelBody.funnels.length, 1);
+});
+
 test("init writes the SDK env and starts OpenCode without showing secrets", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-"));
   const file = path.join(root, "grow.json");

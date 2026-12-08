@@ -18,6 +18,7 @@ export type Parsed =
   | { kind: "project-use"; id: string; flags: GlobalFlags }
   | { kind: "doctor"; flags: GlobalFlags }
   | { kind: "init"; flags: GlobalFlags }
+  | { kind: "sync"; flags: GlobalFlags }
   | { kind: "status"; flags: GlobalFlags }
   | { kind: "exp-list"; flags: GlobalFlags }
   | { kind: "exp-show"; id: string; flags: GlobalFlags }
@@ -140,6 +141,9 @@ export function parseArgs(argv: string[]): Parsed {
     case "init":
       if (sub) return { kind: "error", message: "grow init takes no positional arguments" };
       return { kind: "init", flags };
+    case "sync":
+      if (sub) return { kind: "error", message: "grow sync takes no positional arguments" };
+      return { kind: "sync", flags };
     case "plan":
       return {
         kind: "error",
