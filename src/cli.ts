@@ -357,13 +357,31 @@ async function projectUse(
   return 0;
 }
 
-type CheckState = "ok" | "missing" | "fail" | "later" | "warn";
-
-type Check = {
+type CheckState = "ok" | "missing" | "fail" | "later" | "warn";type Check = {
   name: string;
   state: CheckState;
   detail: string;
 };
+
+type IngestStatus = { receiving: boolean; lastEventAt: string | null };
+
+async function readIngestStatus(
+  client: ReturnType<typeof createClient>,
+  projectId: string,
+): Promise<IngestStatus | null> {
+  try {
+    const body = asRecord(
+      await client.get(`/projects/${projectId}/cauldron/ingest-status`),
+    );
+    return {
+      receiving: body.receiving === true,
+      lastEventAt:
+        typeof body.last_event_at === "string" ? body.last_event_at : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 async function doctor(
   io: IO,
@@ -414,11 +432,37 @@ async function doctor(
     checks.push({ name: "Project", state: "warn", detail: config.projectId });
   }
 
-  checks.push({
-    name: "Cauldron stream",
-    state: "later",
-    detail: "Stream and key minted on grow init (Phase 1)",
-  });
+  if (config.projectId && me) {
+    const ingest = await readIngestStatus(client, config.projectId);
+    if (ingest === null) {
+      checks.push({
+        name: "Cauldron ingest",
+        state: "warn",
+        detail: "Could not read ingest status",
+      });
+    } else if (ingest.receiving) {
+      checks.push({
+        name: "Cauldron ingest",
+        state: "ok",
+        detail: `Receiving events (last ${ingest.lastEventAt})`,
+      });
+    } else {
+      checks.push({
+        name: "Cauldron ingest",
+        state: ingest.lastEventAt ? "warn" : "missing",
+        detail: ingest.lastEventAt
+          ? `No event in the last 30 minutes (last ${ingest.lastEventAt})`
+          : "No events yet. Run the app, or run grow init to install the SDK.",
+      });
+    }
+  } else if (!config.projectId) {
+    checks.push({
+      name: "Cauldron ingest",
+      state: "later",
+      detail: "Set a project first",
+    });
+  }
+
   checks.push({
     name: "LiteLLM",
     state: "later",
@@ -716,11 +760,18 @@ async function init(
     if (flags.json) emit(io, true, { ok: false, error: message }, message);
     return 1;
   }
+  const ingest = code === 0 ? await readIngestStatus(client, projectId) : null;
+  const ingestLine =
+    ingest === null
+      ? ""
+      : ingest.receiving
+        ? "\nFirst event arrived. The history backfill has started."
+        : "\nNo events yet. Run the app, then `grow doctor` to confirm ingest and start the backfill.";
   const text =
     code === 0
       ? plan.mode === "migrate"
-        ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
-        : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`
+        ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.${ingestLine}`
+        : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.${ingestLine}`
       : `OpenCode exited ${code}.`;
   if (flags.json || code === 0) {
     emit(
@@ -734,6 +785,7 @@ async function init(
         ingestUrl,
         envFile: ENV_FILE,
         migrated: plan.mode === "migrate" && code === 0,
+        ingest: ingest ? { receiving: ingest.receiving, lastEventAt: ingest.lastEventAt } : null,
       },
       code === 0 ? `\n${text}` : text,
     );

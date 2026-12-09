@@ -1414,7 +1414,7 @@ test("doctor reports a missing session without calling whoami", async () => {
   assert.equal(body.ok, false);
   assert.ok(body.checks.some((check) => check.name === "Session" && check.state === "missing"));
   assert.ok(body.checks.some((check) => check.name === "Rhumb" && check.state === "warn"));
-  assert.ok(body.checks.some((check) => check.name === "Cauldron stream" && check.state === "later"));
+  assert.ok(body.checks.some((check) => check.name === "Cauldron ingest" && check.state === "later"));
   assert.deepEqual(calls, ["http://engine.test/health"]);
   fs.rmSync(file, { force: true });
 });
