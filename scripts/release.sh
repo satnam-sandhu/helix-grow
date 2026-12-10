@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Cut a release of helix-grow.
 #
-# Bumps the version, commits it, tags vX.Y.Z, and pushes so
-# .github/workflows/publish.yml publishes to npm.
+# Bumps the version, optionally publishes from this machine, commits, tags
+# vX.Y.Z, and pushes. With --publish you do not need GitHub Actions at all.
 #
 # Usage:
-#   bash scripts/release.sh patch        # 0.1.0 -> 0.1.1
-#   bash scripts/release.sh minor        # 0.1.0 -> 0.2.0
-#   bash scripts/release.sh major        # 0.1.0 -> 1.0.0
-#   bash scripts/release.sh --yes patch  # skip the confirmation prompt
+#   bash scripts/release.sh patch              # 0.1.0 -> 0.1.1, tag + push only
+#   bash scripts/release.sh --publish patch    # also run `npm publish` here
+#   bash scripts/release.sh --yes patch        # skip the confirmation prompt
+#   bash scripts/release.sh --publish --yes minor
 #
-# Prerequisites (one time):
-#   1. An npm account with access to publish `helix-grow`.
-#   2. A granular access token (read+write, scoped to helix-grow) saved as the
-#      NPM_TOKEN secret on github.com/satnam-sandhu/helix-grow.
+# Publishing from this machine needs an npm session with 2FA (run `npm login`
+# first) or a granular token in .npmrc. If the account uses staged publishing,
+# the version lands in the staged queue and still needs a 2FA approval at
+# https://www.npmjs.com/settings/<user>/staged-packages.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -22,16 +22,20 @@ PACKAGE="helix-grow"
 RELEASE_BRANCH="${RELEASE_BRANCH:-main}"
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 bump=""
 assume_yes=0
+publish_local=0
 
 for arg in "$@"; do
   case "$arg" in
     patch|minor|major)
       bump="$arg"
+      ;;
+    --publish|-p)
+      publish_local=1
       ;;
     --yes|-y)
       assume_yes=1
@@ -71,6 +75,11 @@ if [ "$branch" != "$RELEASE_BRANCH" ]; then
   exit 1
 fi
 
+if [ "$publish_local" -eq 1 ] && ! npm whoami >/dev/null 2>&1; then
+  echo "Not logged in to npm. Run 'npm login' first, then retry." >&2
+  exit 1
+fi
+
 git fetch --tags --quiet origin 2>/dev/null || true
 
 # Compute the next version without touching package.json, so a failed check
@@ -104,9 +113,13 @@ echo "Testing $PACKAGE@$next_version ..."
 npm test
 
 echo
-echo "About to publish $PACKAGE@$next_version from $(git rev-parse --short HEAD)."
-echo "This commits the bump, tags v$next_version, and pushes to origin/$branch,"
-echo "which triggers the npm publish workflow."
+if [ "$publish_local" -eq 1 ]; then
+  echo "About to publish $PACKAGE@$next_version to npm from this machine,"
+  echo "then commit the bump, tag v$next_version, and push to origin/$branch."
+else
+  echo "About to commit $PACKAGE@$next_version, tag v$next_version, and push to"
+  echo "origin/$branch. Nothing is uploaded to npm; use --publish to do that here."
+fi
 echo
 
 if [ "$assume_yes" -ne 1 ]; then
@@ -136,6 +149,33 @@ node -e '
   }
 ' "$next_version"
 
+if [ "$publish_local" -eq 1 ]; then
+  echo
+  echo "Publishing $PACKAGE@$next_version ..."
+  # dist/ was just built by `npm test`; --ignore-scripts avoids rebuilding.
+  if ! npm publish --access public --ignore-scripts; then
+    git checkout -- package.json package-lock.json
+    echo "Publish failed; version reverted." >&2
+    exit 1
+  fi
+
+  live=""
+  for _ in 1 2 3 4 5 6; do
+    sleep 5
+    if npm view "$PACKAGE@$next_version" version >/dev/null 2>&1; then
+      live=1
+      break
+    fi
+  done
+
+  if [ -z "$live" ]; then
+    echo
+    echo "npm accepted the upload, but $PACKAGE@$next_version is not live yet."
+    echo "If staged publishing is on, approve it at:"
+    echo "  https://www.npmjs.com/settings/$(npm whoami)/staged-packages"
+  fi
+fi
+
 git add package.json package-lock.json
 git commit -m "v$next_version"
 git tag -a "v$next_version" -m "v$next_version"
@@ -143,8 +183,6 @@ git push origin "$branch"
 git push origin "v$next_version"
 
 echo
-echo "Pushed v$next_version. Watch the publish workflow:"
-echo "  https://github.com/satnam-sandhu/helix-grow/actions/workflows/publish.yml"
-echo "Then verify:"
+echo "Released v$next_version."
 echo "  npm view $PACKAGE version"
 echo "  npx $PACKAGE@$next_version --help"

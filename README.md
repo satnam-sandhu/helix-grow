@@ -61,20 +61,26 @@ The person running the command sees named steps, not the tools doing the work. R
 
 ## Releasing
 
-Publishing runs in GitHub Actions on tag push, so no token lives on a laptop:
+Publish from your machine — no CI required:
 
-1. One time: create a granular npm token with read+write access to `helix-grow`, then save it as the `NPM_TOKEN` secret in `satnam-sandhu/helix-grow` (Settings → Secrets and variables → Actions).
-2. Cut the release from `main`:
+```bash
+npm login                                # once, if you are not signed in
+bash scripts/release.sh --publish patch  # or minor / major
+```
 
-   ```bash
-   bash scripts/release.sh patch   # or minor / major
-   ```
+The script checks for a clean tree, refuses an already-published version, runs
+`npm test`, bumps `package.json` and the lockfile, runs
+`npm publish --access public`, then commits, tags `vX.Y.Z`, and pushes. It tells
+you if the version is not live yet.
 
-   The script checks for a clean tree, refuses an already-published version, runs `npm test`, bumps the version, commits, tags `vX.Y.Z`, and pushes.
+If the account uses staged publishing, `npm publish` parks the version in the
+staging queue. A maintainer must approve it with 2FA at
+`https://www.npmjs.com/settings/<user>/staged-packages` before anyone can
+install it.
 
-3. `.github/workflows/publish.yml` verifies the tag matches `package.json`, re-runs the tests, and publishes with `--provenance --access public`.
+`bash scripts/release.sh patch` without `--publish` only commits and tags.
 
-Manual dry run without uploading: Actions → **Publish** → **Run workflow** with `dry_run` enabled. That still installs, tests, and shows `npm pack --dry-run` contents.
-
-A local `npm publish` also works (it runs `prepublishOnly`, which tests first), but the tag flow is the one that produces provenance.
+GitHub Actions is optional: `.github/workflows/publish.yml` publishes on `v*`
+tag pushes with provenance, and needs the `NPM_TOKEN` secret plus a runner that
+is not billing-locked.
 
