@@ -1,25 +1,46 @@
 {
-  "name": "@helix/grow",
+  "name": "helix-grow",
   "version": "0.1.0",
-  "description": "Helix Grow CLI. Login, project binding, and OpenCode install of @helix/cauldron.",
+  "description": "Helix Grow CLI. Login, project binding, and OpenCode install of the Cauldron SDK.",
+  "license": "UNLICENSED",
+  "author": "Satnam Sandhu",
+  "homepage": "https://github.com/satnam-sandhu/helix-grow#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/satnam-sandhu/helix-grow.git"
   },
+  "bugs": {
+    "url": "https://github.com/satnam-sandhu/helix-grow/issues"
+  },
+  "keywords": [
+    "helix",
+    "grow",
+    "cli",
+    "analytics",
+    "product-analytics",
+    "experiments"
+  ],
   "type": "module",
   "bin": {
-    "grow": "dist/index.js"
+    "grow": "dist/index.js",
+    "helix-grow": "dist/index.js"
   },
   "files": [
     "dist",
     "vendor",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "tsc -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && node --test",
-    "grow": "node dist/index.js"
+    "test": "npm run build && node --test",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test",
+    "grow": "node dist/index.js",
+    "release": "bash scripts/release.sh"
   },
   "engines": {
     "node": ">=22"

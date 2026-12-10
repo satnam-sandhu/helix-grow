@@ -1,10 +1,23 @@
-# @helix/grow
+# helix-grow
 
 Helix Grow CLI. Phase 0 talks to the Helix engine as the same user as the dashboard: log in, pick a project, and run `grow doctor`.
 
 Customer product analytics and experiments are **Helix Cauldron**. This package does not install PostHog, Umami, or GrowthBook. `grow init` installs the Cauldron SDK. Experiment implement is Phase 2 and waits until the engine can read Cauldron metrics. The app selects the variant, Cauldron records the exposure, and the engine computes lift.
 
 Design notes live in the Helix repo at `docs/GROW_CLI_SOLUTION_PROPOSAL.md`.
+
+## Install
+
+```bash
+npx helix-grow init
+# or
+npm install -g helix-grow
+grow doctor
+```
+
+Requires Node 22 or newer. `npm install -g helix-grow` puts both `grow` and
+`helix-grow` on PATH; `npx helix-grow` works because the package ships a binary
+with the same name.
 
 ## Phase 0
 
@@ -45,3 +58,23 @@ The repository decides what the plan says. It does not decide what the run does.
 Multi-step commands share one checklist, implemented in `src/tui.ts`. New commands call `beginRun` and follow that file's rules.
 
 The person running the command sees named steps, not the tools doing the work. Rhumb, the package manager, and OpenCode do not stream to the terminal. A failed step prints the last few lines of that tool. `--verbose` prints a longer tail after the step. `--json` prints no steps. Do not inherit a child process's stdio.
+
+## Releasing
+
+Publishing runs in GitHub Actions on tag push, so no token lives on a laptop:
+
+1. One time: create a granular npm token with read+write access to `helix-grow`, then save it as the `NPM_TOKEN` secret in `satnam-sandhu/helix-grow` (Settings → Secrets and variables → Actions).
+2. Cut the release from `main`:
+
+   ```bash
+   bash scripts/release.sh patch   # or minor / major
+   ```
+
+   The script checks for a clean tree, refuses an already-published version, runs `npm test`, bumps the version, commits, tags `vX.Y.Z`, and pushes.
+
+3. `.github/workflows/publish.yml` verifies the tag matches `package.json`, re-runs the tests, and publishes with `--provenance --access public`.
+
+Manual dry run without uploading: Actions → **Publish** → **Run workflow** with `dry_run` enabled. That still installs, tests, and shows `npm pack --dry-run` contents.
+
+A local `npm publish` also works (it runs `prepublishOnly`, which tests first), but the tag flow is the one that produces provenance.
+
