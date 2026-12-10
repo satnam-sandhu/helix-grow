@@ -6,6 +6,11 @@ export const DEFAULT_API_URL = "http://localhost:8000";
 
 export type TokenType = "bearer" | "cookie";
 
+export type TuiSettings = {
+  sound?: boolean;
+  animations?: boolean;
+};
+
 export type GrowConfig = {
   apiUrl: string;
   accessToken?: string;
@@ -15,6 +20,7 @@ export type GrowConfig = {
   tokenType?: TokenType;
   projectId?: string;
   orgId?: string;
+  tui?: TuiSettings;
 };
 
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -49,6 +55,7 @@ export function readConfig(file: string): GrowConfig {
     tokenType: body.tokenType === "bearer" || body.tokenType === "cookie" ? body.tokenType : undefined,
     projectId: stringField(body.projectId),
     orgId: stringField(body.orgId),
+    tui: tuiField(body.tui),
   };
 }
 
@@ -65,6 +72,12 @@ export function writeConfig(file: string, config: GrowConfig): void {
   if (config.tokenType) body.tokenType = config.tokenType;
   if (config.projectId) body.projectId = config.projectId;
   if (config.orgId) body.orgId = config.orgId;
+  if (config.tui && (typeof config.tui.sound === "boolean" || typeof config.tui.animations === "boolean")) {
+    body.tui = {
+      sound: config.tui.sound === true,
+      animations: config.tui.animations !== false,
+    };
+  }
   fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
   fs.chmodSync(file, 0o600);
 }
@@ -89,4 +102,13 @@ function stringField(value: unknown): string | undefined {
 
 function numberField(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function tuiField(value: unknown): TuiSettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const tui: TuiSettings = {};
+  if (typeof raw.sound === "boolean") tui.sound = raw.sound;
+  if (typeof raw.animations === "boolean") tui.animations = raw.animations;
+  return Object.keys(tui).length > 0 ? tui : undefined;
 }

@@ -1,9 +1,12 @@
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 export const HELP = `grow — Helix Grow CLI
 
 Authenticate to the same Helix account as the dashboard, bind a project, and install the Cauldron SDK.
 Customer analytics is Helix Cauldron. This CLI does not install PostHog.
+
+Run grow with no arguments in a repository to open the interactive TUI.
+Use --plain to force the classic output, or --json for machine-readable stdout.
 
 Auth
   grow login [--api-url <url>]     Open a browser, sign in, and return here
@@ -35,6 +38,7 @@ Later
 
 Flags
   --json            Machine-readable stdout, no step checklist
+  --plain           Force the classic CLI instead of the interactive TUI
   --verbose         After a step, print the tool log that is hidden by default
   --yes             Accept the project, repository, and migration choice without asking
   --project <id>    With init: use this project without asking (needs Product DNA complete)

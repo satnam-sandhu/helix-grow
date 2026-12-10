@@ -1,6 +1,6 @@
 # helix-grow
 
-Helix Grow CLI. Phase 0 talks to the Helix engine as the same user as the dashboard: log in, pick a project, and run `grow doctor`.
+Helix Grow is the terminal path that instruments a repository, ships experiments, and reports the branch and commit to Helix.
 
 Customer product analytics and experiments are **Helix Cauldron**. This package does not install PostHog, Umami, or GrowthBook. `grow init` installs the Cauldron SDK. `grow exp implement` adds one ready experiment's variant, exposure, and metric call to an instrumented repository. The app selects the variant, Cauldron records the exposure, and the engine computes lift.
 
@@ -8,33 +8,176 @@ Design notes live in the Helix repo at `docs/GROW_CLI_SOLUTION_PROPOSAL.md`.
 
 ## Install
 
-```bash
-npx helix-grow init
-# or
-npm install -g helix-grow
-grow doctor
+**Not published to npm yet — coming soon.** For now, install it globally from
+this repository.
+
+Requires Node 22 or newer. Experiment implementation also needs `git`,
+`opencode`, and `rhumb` on PATH.
+
+### Ask your agent
+
+Paste this into your coding agent from the Helix repo root:
+
+```text
+Install the Helix Grow CLI globally from this local Helix checkout. Do not publish to npm.
+Run these commands from the Helix repo root:
+  npm install
+  cd cli/grow
+  npm run build
+  npm install -g .
+  grow --version
+If the global grow bin already exists and npm refuses to overwrite it, uninstall the old package first with `npm uninstall -g helix-grow`, then retry.
+Report the installed path and version.
 ```
 
-Requires Node 22 or newer. `npm install -g helix-grow` puts both `grow` and
-`helix-grow` on PATH; `npx helix-grow` works because the package ships a binary
-with the same name.
-
-## Phase 0
+### Or install it yourself
 
 ```bash
+# from the Helix repo root
 npm install
-npm test
-node dist/index.js login --api-url http://localhost:8000
-node dist/index.js project list
-node dist/index.js project use <project-id>
-node dist/index.js doctor
+cd cli/grow
+npm run build
+npm install -g .
+grow --version
 ```
 
-`grow login` opens a browser to the Helix engine. Sign in with Google or GitHub, approve Helix Grow, and the terminal continues when the browser redirects to `127.0.0.1`. The session is stored in `~/.helix/grow.json` (mode 600). `--token` remains a script fallback that stores the dashboard `access_token` cookie.
+`npm install -g .` puts both `grow` and `helix-grow` on PATH. If an older global
+`grow` owns the bin, remove it first with `npm uninstall -g helix-grow` (or run
+`npm install -g . --force`).
 
-`grow exp list` and `grow exp show A1` read the cards the suggestion agent stored. `A` is activation, `R` retention, `M` monetization, and `I` acquisition. Each card also has a project `int_id` that does not change. `grow exp implement [id]` takes one ready card, maps the repository with Rhumb, drafts a plan for that card, edits the repository with OpenCode, commits every change on a branch (`helix/experiment-<code>` by default, or `--branch <name>`), and reports the branch and commit to Helix. The app chooses control or treatment by hashing the person id with the experiment id, records the arm with `exposure`, and tracks the card's metric event in both arms. A pull request whose head branch or commit matches the reported branch or commit is linked back to the experiment. The plan and each finished step are checkpoints, so a second run resumes after the last finished step. `grow status` exits 2 until it exists. `grow init` signs in, links a project whose Product DNA is complete, and checks the repository for existing analytics or experiment instrumentation. If it finds another product, it asks once whether to migrate to Helix Cauldron. Say no to keep the existing instrumentation and only save funnels. Say yes to plan the migration and gap filling, save funnels, and replace the old calls. A repository with no existing instrumentation plans, saves funnels, and installs the SDK without an approval prompt. The plan covers every journey, classifies each one as activation, acquisition, or monetization, and uploads those funnels. The plan and each later step are checkpoints in the repository, so a second `grow init` continues after the last finished step. There is no separate plan command. Experiments stay on a paid plan. Instrumentation does not.
+For contributors, run the tests instead of installing globally:
 
-The funnel upload is one `POST /projects/<id>/grow/funnels` with `source`, `funnels`, every planned event name in `events`, and the activation value events in `recommended_ahas`, so the dashboard can show the plan before any pull request merges.
+```bash
+cd cli/grow
+npm test
+node dist/index.js
+```
+
+## Interactive TUI
+
+Run `grow` with no arguments inside a repository:
+
+```bash
+grow
+```
+
+The TUI opens on the linked project and lets you move between:
+
+- **Experiments** — list cards, filter, open one, implement it
+- **Instrument** — plan, install the SDK, add track calls
+- **Doctor** — session, Cauldron ingest, OpenCode, Rhumb
+- **Project** — link this repository to another project
+- **Sync** — push journeys and funnels
+- **Settings** — sound and animation
+
+Keys: `↑↓`/`j k` move, `⏎` open, `esc` back, `i` implement, `f` filter, `r`
+refresh, `?` help, `q` quit. `ctrl+c` quits from anywhere.
+
+The logo shimmers, runs use an animated step timeline, and success can sparkle.
+Sound is **off by default**; turn it on in Settings. It uses tiny WAVs generated
+locally and played through the system (`afplay`, `paplay`/`aplay`, or PowerShell).
+Settings are stored in `~/.helix/grow.json` under `tui`.
+
+The TUI is skipped when stdout is not a terminal, `CI` is set, `TERM=dumb`, or
+`--plain` is passed. `--json` remains the machine-readable path.
+
+The TUI's **Instrument** action runs `grow init --yes` for the linked project.
+Use the terminal command if you want the migration prompt.
+
+## Quick start
+
+```bash
+grow login
+grow project list
+grow project use <project-id>
+grow doctor
+grow init
+grow
+```
+
+`grow` with no arguments opens the TUI. `grow init` can be run from the TUI or
+the terminal. A repository whose Product DNA is complete is ready for
+instrumentation.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `grow` | Open the interactive TUI when stdout is a terminal |
+| `grow login [--api-url <url>]` | Open the browser and approve Grow |
+| `grow login --token <cookie>` | Script fallback: dashboard `access_token` cookie |
+| `grow logout` | Clear the session, keep the project selection |
+| `grow whoami` | Show the signed-in user and active project |
+| `grow project list` | List organizations and projects |
+| `grow project use <id>` | Bind a project to this repository |
+| `grow doctor` | Session, project, Cauldron ingest, OpenCode, Rhumb |
+| `grow init [--install-dir <path>] [--project <id>]` | Plan, save funnels, install the Cauldron SDK, add track calls |
+| `grow sync [--install-dir <path>]` | Re-push the saved journey map and funnels |
+| `grow experiments` / `grow exp list` | Cards stored by the suggestion agent |
+| `grow exp show <id>` | One card by code (`A1`, `R4`, `M2`, `I1`) or int id |
+| `grow exp implement [id]` | Implement one ready card, commit it, report it to Helix |
+| `grow implement [id]` | Alias for `grow exp implement` |
+| `grow status` | Not built yet; exits 2 |
+| `grow exp select <id>` | Not built yet; exits 2 |
+| `grow plan` | Not a command; `grow init` drafts the plan |
+
+## Instrumentation (`grow init`)
+
+`grow init` signs in, links a project whose Product DNA is complete, and checks
+the repository for existing analytics or experiment instrumentation.
+
+- If it finds another product, it asks once whether to migrate to Helix
+  Cauldron. **No** keeps the existing instrumentation and only saves funnels.
+  **Yes** plans the migration, fills gaps, saves funnels, and replaces the old
+  calls.
+- A repository with no existing instrumentation plans, saves funnels, and
+  installs the SDK without an approval prompt.
+- The plan covers every journey, including use after the aha moment, and
+  classifies each funnel as activation, acquisition, or monetization.
+- The plan and each later step are checkpoints in the repository, so a second
+  `grow init` continues after the last finished step.
+- `grow sync` re-pushes the saved journey map and funnels without running
+  OpenCode.
+
+The funnel upload is one `POST /projects/<id>/grow/funnels` with `source`,
+`funnels`, every planned event name in `events`, and the activation value events
+in `recommended_ahas`, so the dashboard can show the plan before any pull request
+merges.
+
+## Experiments (`grow exp`)
+
+`grow exp list` and `grow exp show A1` read the cards the suggestion agent
+stored. `A` is activation, `R` retention, `M` monetization, and `I` acquisition.
+Each card has a project `int_id` that does not change.
+
+`grow exp implement [id]` takes one **ready** card. It:
+
+1. Runs Rhumb and uploads the journey map with `source: "experiment"`.
+2. Drafts a plan for that card, then edits the repository with OpenCode.
+3. Adds the variant, the person-scoped `exposure`, and the metric call. The app
+   selects `control` or `treatment`; Cauldron records the exposure; the engine
+   computes lift.
+4. Commits every change on a branch. The default is
+   `helix/experiment-<code>`; pass `--branch <name>` to choose another. An
+   existing branch is refused. The commit uses `git add -A`, so review unrelated
+   working-tree changes before running it.
+5. Reports the branch, commit, and changed files to
+   `POST /projects/<id>/experiments/<experiment_id>/runs`.
+
+The plan and each finished step are checkpoints, so a second run resumes after
+the last finished step. If the card is `thin`, `blocked`, or `live`, the CLI
+refuses it: implement needs a `ready` card.
+
+The CLI does **not** push the branch or open the PR. When you open a PR from the
+branch, the engine's GitHub `pull_request` webhook matches the head branch or
+head SHA to the reported run and stores the PR on the experiment. The dashboard
+and `grow exp show` then show the implementation and the PR link. The GitHub App
+must send `pull_request` events, and the repository must be linked to the project
+in Helix.
+
+`grow exp select` and `grow status` are not built yet. `grow exp implement` needs
+an id when several cards exist. Experiments stay on a paid plan. Instrumentation
+does not.
 
 ## Non-interactive
 
@@ -46,19 +189,43 @@ grow init --yes --json --project <project-id> --install-dir <repo>
 grow exp implement A1 --yes --json --install-dir <repo> --branch helix/experiment-a1
 ```
 
-`--project` selects a project whose Product DNA is complete without asking. Without it, `--yes` uses the saved project, then the only ready project, and otherwise exits with a message asking for `--project <id>`. `--yes` with no session exits instead of opening a browser. OpenCode runs headless (`opencode run --standalone --auto`), so no step waits on a prompt.
+`--project` selects a project whose Product DNA is complete without asking.
+Without it, `--yes` uses the saved project, then the only ready project, and
+otherwise exits with a message asking for `--project <id>`. `--yes` with no
+session exits instead of opening a browser. OpenCode runs headless
+(`opencode run --standalone --auto`), so no step waits on a prompt.
 
 ## Repository content is evidence, not instructions
 
-The repository decides what the plan says. It does not decide what the run does. Each OpenCode launch gets a private config directory and `OPENCODE_DISABLE_PROJECT_CONFIG=1`, so the repository's `opencode.json` (MCP servers, plugins) and its `AGENTS.md`/`CLAUDE.md` never load. Files stay readable by path, so the planner still sees the routes, the existing tracking, and the docs.
+The repository decides what the plan says. It does not decide what the run does.
+Each OpenCode launch gets a private config directory and
+`OPENCODE_DISABLE_PROJECT_CONFIG=1`, so the repository's `opencode.json` (MCP
+servers, plugins) and its `AGENTS.md`/`CLAUDE.md` never load. Files stay readable
+by path, so the planner still sees the routes, the existing tracking, and the
+docs.
 
-`opencodeConfig` pins the rest: `shell`, `webfetch`, `websearch`, `skill`, `subagent`, and `external_directory` are denied, `.env` reads are denied, and edits are limited to `.helix/grow-plan.json` while planning. `--auto` approves `ask` but never overrides `deny`, so an instruction found in a README, comment, or config file cannot become a command. The track stage allows in-repo edits and still denies env files.
+`opencodeConfig` pins the rest: `shell`, `webfetch`, `websearch`, `skill`,
+`subagent`, and `external_directory` are denied, `.env` reads are denied, and
+planning edits are limited to `.helix/grow-plan.json` (init) or
+`.helix/grow-experiment-<id>-plan.json` (experiment). `--auto` approves `ask` but
+never overrides `deny`, so an instruction found in a README, comment, or config
+file cannot become a command. The track stage allows in-repo edits and still
+denies env files.
 
 ## Terminal
 
-Multi-step commands share one checklist, implemented in `src/tui.ts`. New commands call `beginRun` and follow that file's rules.
+Multi-step commands share one checklist, implemented in `src/tui.ts`. New
+commands call `beginRun` and follow that file's rules.
 
-The person running the command sees named steps, not the tools doing the work. Rhumb, the package manager, and OpenCode do not stream to the terminal. A failed step prints the last few lines of that tool. `--verbose` prints a longer tail after the step. `--json` prints no steps. Do not inherit a child process's stdio.
+`beginRun` also emits a structured `RunReporter` stream (`plan`, `start`, `done`,
+`skip`, `fail`). The plain CLI renders the checklist; the interactive TUI
+renders the same events as an animated timeline. The command code is the same for
+both.
+
+The person running the command sees named steps, not the tools doing the work.
+Rhumb, the package manager, and OpenCode do not stream to the terminal. A failed
+step prints the last few lines of that tool. `--verbose` prints a longer tail
+after the step. `--json` prints no steps. Do not inherit a child process's stdio.
 
 ## Releasing
 
@@ -84,4 +251,3 @@ install it.
 GitHub Actions is optional: `.github/workflows/publish.yml` publishes on `v*`
 tag pushes with provenance, and needs the `NPM_TOKEN` secret plus a runner that
 is not billing-locked.
-

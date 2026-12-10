@@ -23,7 +23,7 @@ import {
 } from "./plan.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import { findProject, type ProjectMatch, type WhoAmI } from "./session.js";
-import { LoggedError, beginRun, toolLog } from "./tui.js";
+import { LoggedError, beginRun, toolLog, type RunReporter } from "./tui.js";
 
 export type Prepared = {
   dir: string;
@@ -48,6 +48,7 @@ export async function prepareSetup(input: {
   lookupBin: (name: string) => Promise<string | null>;
   spawnCommand?: SpawnCommand;
   requireOpenCode: boolean;
+  reporter?: RunReporter;
 }): Promise<Prepared | { exitCode: number }> {
   const quiet = input.flags.json;
   const me = await input.client.whoami();
@@ -127,6 +128,7 @@ export async function prepareSetup(input: {
       dir,
       projectId: selected.project.id,
       plan: saved,
+      reporter: input.reporter,
     });
     return { dir, config, client, ...resumed };
   }
@@ -155,6 +157,7 @@ export async function prepareSetup(input: {
     json: quiet,
     verbose: input.flags.verbose,
     tty: input.io.tty,
+    reporter: input.reporter,
   });
   view.done("check", detectionLabel(instrumentation));
 
@@ -241,6 +244,7 @@ async function resumePlan(input: {
   dir: string;
   projectId: string;
   plan: InstrumentationPlan;
+  reporter?: RunReporter;
 }): Promise<{ plan: InstrumentationPlan; journey: JourneyRead | null; completed: InstrumentStep[]; resumed: boolean }> {
   const stored = readInstrumentation(input.dir, input.projectId);
   let completed: InstrumentStep[] = stored ? [...stored.completed] : ["plan"];
@@ -265,6 +269,7 @@ async function resumePlan(input: {
     ],
     json: input.quiet,
     tty: input.io.tty,
+    reporter: input.reporter,
   });
   view.skip("map", "Already approved");
   view.skip("draft", "Already approved");

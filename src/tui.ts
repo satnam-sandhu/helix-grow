@@ -26,6 +26,18 @@ const VERBOSE_TAIL = 40;
 
 export type StepDef = { id: string; label: string };
 
+/**
+ * A structured observer for a run. The plain CLI renders the checklist; the
+ * interactive TUI renders the same events as a timeline.
+ */
+export type RunReporter = {
+  plan?(steps: StepDef[]): void;
+  start?(id: string, label: string): void;
+  done?(id: string, detail?: string): void;
+  fail?(id: string, message: string): void;
+  skip?(id: string, detail?: string): void;
+};
+
 type StepState = "pending" | "active" | "done" | "failed" | "skipped";
 
 type Step = StepDef & {
@@ -78,6 +90,7 @@ export function beginRun(
     json?: boolean;
     verbose?: boolean;
     tty?: boolean;
+    reporter?: RunReporter;
   },
 ): GrowRun {
   const quiet = options.json === true;
@@ -85,6 +98,7 @@ export function beginRun(
   const verbose = options.verbose === true;
   const secrets: string[] = [];
   const steps: Step[] = options.steps.map((step) => ({ ...step, state: "pending" }));
+  options.reporter?.plan?.(options.steps.map((step) => ({ ...step })));
   let painted = 0;
   let opened = false;
 
@@ -169,6 +183,7 @@ export function beginRun(
       step.detail = detail;
       step.extra = undefined;
       paintLines(id);
+      options.reporter?.start?.(id, step.label);
     },
     done(id: string, detail?: string, log?: string) {
       const step = find(id);
@@ -176,6 +191,7 @@ export function beginRun(
       step.detail = detail;
       step.extra = verbose ? tail(log, VERBOSE_TAIL) : undefined;
       paintLines(id);
+      options.reporter?.done?.(id, detail);
     },
     skip(id: string, detail?: string) {
       const step = find(id);
@@ -183,6 +199,7 @@ export function beginRun(
       step.detail = detail;
       step.extra = undefined;
       paintLines(id);
+      options.reporter?.skip?.(id, detail);
     },
     fail(id: string, detail: string, log?: string) {
       const step = find(id);
@@ -190,6 +207,7 @@ export function beginRun(
       step.detail = detail;
       step.extra = tail(log, verbose ? VERBOSE_TAIL : FAILURE_TAIL);
       paintLines(id);
+      options.reporter?.fail?.(id, detail);
     },
   };
 }

@@ -53,7 +53,7 @@ import {
 import { emit, type IO, consoleIO } from "./output.js";
 import { phaseNotice } from "./phase.js";
 import { readJourney } from "./rhumb.js";
-import { beginRun, errorLog, LoggedError, toolLog, type GrowRun } from "./tui.js";
+import { beginRun, errorLog, LoggedError, toolLog, type GrowRun, type RunReporter } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
 
 const execFileAsync = promisify(execFile);
@@ -68,6 +68,7 @@ export type RunOptions = {
   spawnCommand?: SpawnCommand;
   sdkDir?: string;
   prompt?: (question: string) => Promise<string>;
+  reporter?: RunReporter;
 };
 
 export async function run(argv: string[], options: RunOptions = {}): Promise<number> {
@@ -136,7 +137,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "init":
         return await init(io, parsed.flags, client, config, env, file, apiUrl, options);
       case "sync":
-        return await sync(io, parsed.flags, client, config);
+        return await sync(io, parsed.flags, client, config, options);
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
@@ -238,6 +239,7 @@ async function finishLogin(
     tokenType: session.auth,
     projectId: ctx.config.projectId,
     orgId: ctx.config.orgId,
+    tui: ctx.config.tui,
   });
   const payload = {
     ok: true,
@@ -294,6 +296,7 @@ function logout(
     clientId: config.clientId,
     projectId: config.projectId,
     orgId: config.orgId,
+    tui: config.tui,
   });
   emit(io, flags.json, { ok: true, apiUrl }, "Logged out. Project selection was kept.");
   return 0;
@@ -548,6 +551,7 @@ async function init(
     lookupBin: options.lookupBin ?? whichBin,
     spawnCommand: options.spawnCommand,
     requireOpenCode: true,
+    reporter: options.reporter,
   });
   if ("exitCode" in prepared) return prepared.exitCode;
 
@@ -577,6 +581,7 @@ async function init(
     json: flags.json,
     verbose: flags.verbose,
     tty: io.tty,
+    reporter: options.reporter,
   });
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
@@ -813,6 +818,7 @@ async function sync(
   flags: GlobalFlags,
   client: ReturnType<typeof createClient>,
   config: GrowConfig,
+  options: RunOptions,
 ): Promise<number> {
   if (!config.accessToken) {
     const message = "You are not signed in. Run grow login first.";
@@ -843,6 +849,7 @@ async function sync(
     json: flags.json,
     verbose: flags.verbose,
     tty: io.tty,
+    reporter: options.reporter,
   });
 
   const stop = (step: string, err: unknown): number => {
@@ -1144,6 +1151,7 @@ async function experimentImplement(
     json: flags.json,
     verbose: flags.verbose,
     tty: io.tty,
+    reporter: options.reporter,
   });
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);

@@ -1,7 +1,7 @@
 {
   "name": "helix-grow",
   "version": "0.1.1",
-  "description": "Helix Grow CLI. Login, project binding, and OpenCode install of the Cauldron SDK.",
+  "description": "Helix Grow CLI. Interactive TUI, login, project binding, and OpenCode install of the Cauldron SDK.",
   "license": "UNLICENSED",
   "author": "Satnam Sandhu",
   "homepage": "https://github.com/satnam-sandhu/helix-grow#readme",
@@ -47,6 +47,12 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.21",
+    "@types/react": "^19.3.3",
+    "ink-testing-library": "^4.0.0",
     "typescript": "^5.8.3"
+  },
+  "dependencies": {
+    "ink": "^8.0.0",
+    "react": "^19.3.1"
   }
 }
