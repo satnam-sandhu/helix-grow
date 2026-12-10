@@ -20,7 +20,7 @@ import {
   formatExperimentList,
   parseExperimentList,
 } from "./experiments.js";
-import { readApprovedPlan } from "./plan.js";
+import { funnelUpload, readApprovedPlan } from "./plan.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import {
@@ -592,15 +592,7 @@ async function init(
       if (!plan.funnels || plan.funnels.length === 0) {
         throw new Error("The approved plan has no funnels.");
       }
-      await client.post(`/projects/${projectId}/grow/funnels`, {
-        source: "init",
-        funnels: plan.funnels.map((funnel) => ({
-          bucket: funnel.bucket,
-          label: funnel.label,
-          note: funnel.note,
-          steps: funnel.steps,
-        })),
-      });
+      await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
     } catch (err) {
       if (err instanceof ApiError) return stop("funnels", new Error(funnelError(err)));
       return stop("funnels", err);
@@ -853,18 +845,10 @@ async function sync(
     view.skip("journeys", "No journey map in this repository");
   }
 
-  if (funnels.length > 0) {
+  if (plan && funnels.length > 0) {
     view.start("funnels");
     try {
-      await client.post(`/projects/${projectId}/grow/funnels`, {
-        source: "init",
-        funnels: funnels.map((funnel) => ({
-          bucket: funnel.bucket,
-          label: funnel.label,
-          note: funnel.note,
-          steps: funnel.steps,
-        })),
-      });
+      await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
       view.done("funnels");
     } catch (err) {
       if (err instanceof ApiError) return stop("funnels", new Error(funnelError(err)));
@@ -895,6 +879,9 @@ async function signedIn(
   options: RunOptions,
 ): Promise<{ client: ReturnType<typeof createClient>; config: GrowConfig } | number> {
   if (config.accessToken) return { client, config };
+  if (flags.yes && !env.HELIX_ACCESS_TOKEN?.trim()) {
+    throw new Error("You are not signed in. Run grow login --token <token> first.");
+  }
   io.stdout("You are not signed in. Opening Helix to log in.\n");
   const code = await login(undefined, { io, env, apiUrl, file, config, flags, options });
   if (code !== 0) return code;

@@ -24,3 +24,23 @@ test("maps experiment aliases", () => {
   assert.equal(show.kind, "exp-show");
   if (show.kind === "exp-show") assert.equal(show.id, "card_1");
 });
+
+test("parses --project for init", () => {
+  const spaced = parseArgs(["init", "--yes", "--json", "--project", "proj_2"]);
+  assert.equal(spaced.kind, "init");
+  if (spaced.kind === "init") {
+    assert.equal(spaced.flags.project, "proj_2");
+    assert.equal(spaced.flags.yes, true);
+    assert.equal(spaced.flags.json, true);
+  }
+  const inline = parseArgs(["init", "--project=proj_2"]);
+  assert.equal(inline.kind, "init");
+  if (inline.kind === "init") assert.equal(inline.flags.project, "proj_2");
+});
+
+test("rejects --project outside init and when the value is missing", () => {
+  assert.equal(parseArgs(["whoami", "--project", "proj_2"]).kind, "error");
+  assert.equal(parseArgs(["project", "use", "proj_2", "--project", "proj_2"]).kind, "error");
+  assert.equal(parseArgs(["init", "--project="]).kind, "error");
+  assert.throws(() => parseArgs(["init", "--project"]), /Missing value for --project/);
+});

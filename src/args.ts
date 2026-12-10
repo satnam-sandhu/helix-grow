@@ -6,6 +6,7 @@ export type GlobalFlags = {
   verbose: boolean;
   apiUrl?: string;
   installDir?: string;
+  project?: string;
 };
 
 export type Parsed =
@@ -91,6 +92,15 @@ export function parseArgs(argv: string[]): Parsed {
       flags.installDir = arg.slice("--install-dir=".length);
       continue;
     }
+    if (arg === "--project") {
+      flags.project = takeValue(argv, i, "--project");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--project=")) {
+      flags.project = arg.slice("--project=".length);
+      continue;
+    }
     if (arg === "--token") {
       token = takeValue(argv, i, "--token");
       i += 1;
@@ -109,11 +119,20 @@ export function parseArgs(argv: string[]): Parsed {
   if (flags.help) {
     return { kind: "help", flags };
   }
+  if (flags.project !== undefined) {
+    if (flags.project.trim().length === 0) {
+      return { kind: "error", message: "Missing value for --project" };
+    }
+    flags.project = flags.project.trim();
+  }
   if (positionals.length === 0) {
     return flags.version ? { kind: "version", flags } : { kind: "help", flags };
   }
   if (token && positionals[0] !== "login") {
     return { kind: "error", message: "--token is only valid with grow login" };
+  }
+  if (flags.project && positionals[0] !== "init") {
+    return { kind: "error", message: "--project is only valid with grow init" };
   }
 
   const [cmd, sub, extra, overflow] = positionals;

@@ -269,6 +269,66 @@ export function renderPlan(plan: InstrumentationPlan): string {
   return lines.join("\n");
 }
 
+/** Event names only, in plan order, deduped. */
+export function planEventNames(plan: InstrumentationPlan): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const event of plan.events) {
+    const name = event.name.trim();
+    if (name.length === 0 || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Recommended aha moments: the terminal value event of each activation funnel.
+ * Deduped, in the order the funnels appear in the approved plan.
+ */
+export function recommendedAhas(plan: InstrumentationPlan): string[] {
+  const seen = new Set<string>();
+  const ahas: string[] = [];
+  for (const funnel of plan.funnels) {
+    if (funnel.bucket !== "activation") continue;
+    const terminal = funnel.steps[funnel.steps.length - 1];
+    if (!terminal || terminal.role !== "aha") continue;
+    const name = terminal.event.trim();
+    if (name.length === 0 || seen.has(name)) continue;
+    seen.add(name);
+    ahas.push(name);
+  }
+  return ahas;
+}
+
+/**
+ * One call uploads the whole plan: funnels, the complete event list, and the
+ * recommended aha moments the dashboard shows before any PR is merged.
+ */
+export function funnelUpload(plan: InstrumentationPlan): {
+  source: "init";
+  funnels: {
+    bucket: PlanFunnel["bucket"];
+    label: string;
+    note?: string;
+    steps: PlanFunnelStep[];
+  }[];
+  events: string[];
+  recommended_ahas: string[];
+} {
+  return {
+    source: "init",
+    funnels: plan.funnels.map((funnel) => ({
+      bucket: funnel.bucket,
+      label: funnel.label,
+      note: funnel.note,
+      steps: funnel.steps,
+    })),
+    events: planEventNames(plan),
+    recommended_ahas: recommendedAhas(plan),
+  };
+}
+
 export function writePlan(dir: string, plan: InstrumentationPlan): string {
   const file = path.join(dir, PLAN_FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });

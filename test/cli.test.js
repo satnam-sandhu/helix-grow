@@ -50,6 +50,46 @@ function mePayload(planTier = "free") {
   };
 }
 
+function twoReadyPayload(planTier = "free") {
+  return {
+    user: { id: "user_1", email: "ada@example.com", display_name: "Ada" },
+    organizations: [
+      {
+        id: "org_1",
+        name: "Nitro",
+        plan_tier: planTier,
+        projects: [
+          { id: "proj_1", name: "Nitro Stack", status: "active", product_dna_complete: true },
+          { id: "proj_2", name: "Nitro Cloud", status: "active", product_dna_complete: true },
+        ],
+      },
+    ],
+  };
+}
+
+function readyFetch(me) {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.endsWith("/auth/me")) return json(me);
+    if (href.endsWith("/product-dna")) return json(dnaPayload());
+    if (href.endsWith("/journeys")) {
+      return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+    }
+    if (href.endsWith("/grow/funnels")) return savedFunnels();
+    if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+    if (href.endsWith("/cauldron/keys")) {
+      return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+    }
+    if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
+    if (href.endsWith("/grow/gateway-token")) return json(gatewayToken());
+    return new Response("nope", { status: 404 });
+  };
+  fetchImpl.calls = calls;
+  return fetchImpl;
+}
+
 function planPrompt(args) {
   return String(args?.at(-1) ?? "").includes("grow-plan.json");
 }
@@ -135,6 +175,23 @@ test("init starts sign-in when there is no session", async () => {
   assert.match(io.err.join(""), /sign-in/);
 });
 
+test("init --yes stops instead of opening a browser when there is no session", async () => {
+  const io = capture();
+  const file = path.join(os.tmpdir(), `grow-nosession-yes-${process.pid}-${Date.now()}.json`);
+  const code = await run(["init", "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async () => new Response("nope", { status: 500 }),
+    lookupBin: async () => "/usr/bin/opencode",
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /grow login --token <token>/);
+  assert.equal(fs.existsSync(file), false);
+});
+
 test("init drafts from source when rhumb fails", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-norhumb-"));
   const file = path.join(root, "grow.json");
@@ -200,6 +257,151 @@ test("init drafts from source when rhumb fails", async () => {
     saved.events.map((event) => event.route),
     ["/doc", "/doc/:id"],
   );
+});
+
+test("init --project selects the project without asking", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-project-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const fetchImpl = readyFetch(twoReadyPayload());
+  const questions = [];
+  const spawned = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json", "--project", "proj_2"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      spawned.push(command);
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: async (question) => {
+      questions.push(question);
+      return approve(question);
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(questions, []);
+  assert.deepEqual(spawned, ["rhumb", "opencode", "npm", "opencode"]);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).projectId, "proj_2");
+  assert.ok(fetchImpl.calls.some((href) => href.endsWith("/projects/proj_2/grow/funnels")));
+  assert.ok(fetchImpl.calls.some((href) => href.endsWith("/projects/proj_2/cauldron/keys")));
+  assert.equal(fetchImpl.calls.some((href) => href.includes("/projects/proj_1/")), false);
+  assert.doesNotMatch(io.out.join(""), /Select a project/);
+  assert.equal(io.err.join(""), "");
+});
+
+test("init --yes asks for --project instead of prompting when several projects are ready", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-project-missing-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+    }),
+  );
+  const fetchImpl = readyFetch(twoReadyPayload());
+  const questions = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async () => "/usr/bin/opencode",
+    prompt: async (question) => {
+      questions.push(question);
+      return approve(question);
+    },
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(questions, []);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /Pass --project <id>/);
+  assert.equal(fetchImpl.calls.some((href) => href.endsWith("/product-dna")), false);
+});
+
+test("init --project rejects a project without Product DNA", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-project-not-ready-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+    }),
+  );
+  const fetchImpl = readyFetch(mePayload());
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json", "--project", "proj_2"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async () => "/usr/bin/opencode",
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.match(body.error, /Product DNA for Draft is not complete/);
+  assert.equal(fetchImpl.calls.some((href) => href.endsWith("/product-dna")), false);
+});
+
+test("init --yes keeps the saved project when several projects are ready", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-saved-project-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const fetchImpl = readyFetch(twoReadyPayload());
+  const questions = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: async (question) => {
+      questions.push(question);
+      return approve(question);
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(questions, []);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).projectId, "proj_1");
+  assert.ok(fetchImpl.calls.some((href) => href.endsWith("/projects/proj_1/grow/funnels")));
 });
 
 test("grow plan is not a command", async () => {
@@ -282,6 +484,8 @@ test("sync pushes the saved journey map and funnels to Helix", async () => {
   const funnelBody = JSON.parse(funnels.body);
   assert.equal(funnelBody.source, "init");
   assert.equal(funnelBody.funnels.length, 1);
+  assert.deepEqual(funnelBody.events, ["opened_app", "saw_answer"]);
+  assert.deepEqual(funnelBody.recommended_ahas, ["saw_answer"]);
 });
 
 test("init writes the SDK env and starts OpenCode without showing secrets", async () => {
@@ -404,6 +608,8 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     posted.funnels[0].steps.map((step) => step.event),
     ["opened_app", "saw_answer"],
   );
+  assert.deepEqual(posted.events, ["opened_app", "saw_answer"]);
+  assert.deepEqual(posted.recommended_ahas, ["saw_answer"]);
   assert.doesNotMatch(output, /OPENCODE TRACE/);
   assert.doesNotMatch(output, /npm http fetch/);
   assert.doesNotMatch(output, /hx_live_testkey/);

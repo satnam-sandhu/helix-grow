@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { completePlan, planBrief } from "../dist/plan.js";
+import { completePlan, funnelUpload, planBrief, planEventNames, recommendedAhas } from "../dist/plan.js";
 
 const journey = {
   projects: [
@@ -235,6 +235,81 @@ test("an empty funnel list is rejected", () => {
       }),
     /did not name any funnels/,
   );
+});
+
+test("the funnel upload carries every event and the activation ahas", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "sees the chat answer" },
+    journey,
+    model,
+  });
+  const upload = funnelUpload(plan);
+  assert.equal(upload.source, "init");
+  assert.deepEqual(
+    upload.events,
+    plan.events.map((event) => event.name),
+  );
+  assert.ok(upload.events.includes("saw_answer"));
+  assert.ok(upload.events.includes("checked_health"));
+  assert.deepEqual(upload.recommended_ahas, ["saw_answer"]);
+  assert.equal(upload.funnels.length, plan.funnels.length);
+  assert.deepEqual(
+    upload.funnels.map((funnel) => funnel.bucket),
+    ["activation", "retention"],
+  );
+});
+
+test("the funnel upload dedupes event names and ahas in plan order", () => {
+  const plan = {
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Two activation funnels end on the same value event.",
+    answers: {},
+    events: [
+      { name: "opened_app", route: "/", journey: "/", why: "Start." },
+      { name: "opened_app", route: "/again", journey: "/again", why: "Start again." },
+      { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "The aha." },
+      { name: "checked_health", route: "/health", journey: "/health", why: "Recurring value." },
+    ],
+    funnels: [
+      funnel("opened_app", "saw_answer", "activation", "Open to answer"),
+      funnel("opened_app", "saw_answer", "activation", "Open again to answer"),
+      funnel("opened_app", "checked_health", "retention", "Check health"),
+    ],
+  };
+  assert.deepEqual(planEventNames(plan), ["opened_app", "saw_answer", "checked_health"]);
+  assert.deepEqual(recommendedAhas(plan), ["saw_answer"]);
+  const upload = funnelUpload(plan);
+  assert.deepEqual(upload.events, ["opened_app", "saw_answer", "checked_health"]);
+  assert.deepEqual(upload.recommended_ahas, ["saw_answer"]);
+  assert.equal(upload.funnels.length, 3);
+});
+
+test("recommended ahas are empty without an activation funnel", () => {
+  const upload = funnelUpload({
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Retention only.",
+    answers: {},
+    events: [
+      { name: "opened_settings", route: "/settings", journey: "/settings", why: "Setup." },
+      { name: "checked_health", route: "/health", journey: "/health", why: "Tend value." },
+    ],
+    funnels: [funnel("opened_settings", "checked_health", "retention", "Check health")],
+  });
+  assert.deepEqual(upload.recommended_ahas, []);
+  assert.deepEqual(upload.events, ["opened_settings", "checked_health"]);
 });
 
 test("the plan prompt asks for every journey and a funnel bucket", () => {

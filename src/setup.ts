@@ -22,7 +22,7 @@ import {
   type PlanMode,
 } from "./plan.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
-import type { ProjectMatch, WhoAmI } from "./session.js";
+import { findProject, type ProjectMatch, type WhoAmI } from "./session.js";
 import { LoggedError, beginRun, toolLog } from "./tui.js";
 
 export type Prepared = {
@@ -60,10 +60,25 @@ export async function prepareSetup(input: {
     );
   }
   const hintedDir = installRoot(input.flags.installDir, input.cwd);
+  const requested = input.flags.project?.trim();
+  if (requested) {
+    const known = findProject(me, requested);
+    if (!known) {
+      return stop(
+        input.io,
+        quiet,
+        `Project ${requested} is not in your Helix account. Run grow project list.`,
+      );
+    }
+    if (!known.project.productDnaComplete) {
+      return stop(input.io, quiet, `Product DNA for ${known.project.name} is not complete.`);
+    }
+  }
   const linkedPlan = readApprovedPlan(hintedDir);
-  const linked = linkedPlan
-    ? ready.find((match) => match.project.id === linkedPlan.projectId)
-    : undefined;
+  const linked =
+    linkedPlan && (!requested || linkedPlan.projectId === requested)
+      ? ready.find((match) => match.project.id === linkedPlan.projectId)
+      : undefined;
 
   let selected: ProjectMatch;
   let dir: string;
@@ -360,13 +375,22 @@ async function selectProject(
   config: GrowConfig,
   ready: ProjectMatch[],
 ): Promise<ProjectMatch | number> {
+  if (flags.project) {
+    const requested = ready.find((match) => match.project.id === flags.project);
+    if (requested) return requested;
+    return stop(io, flags.json, `Project ${flags.project} is not ready. Run grow project list.`).exitCode;
+  }
   if (flags.yes) {
     const saved = config.projectId
       ? ready.find((match) => match.project.id === config.projectId)
       : undefined;
     if (saved) return saved;
     if (ready.length === 1) return ready[0];
-    return stop(io, flags.json, "Several projects have Product DNA complete. Run grow init and select one.").exitCode;
+    return stop(
+      io,
+      flags.json,
+      "Several projects have Product DNA complete. Pass --project <id>.",
+    ).exitCode;
   }
   const lines = ["Projects with Product DNA complete", ""];
   ready.forEach((match, index) => {
