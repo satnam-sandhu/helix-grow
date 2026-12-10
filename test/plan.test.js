@@ -38,7 +38,7 @@ const model = {
   ],
   funnels: [
     funnel("opened_app", "saw_answer", "activation", "Signup to first answer"),
-    funnel("opened_settings", "checked_health", "retention", "Check server health"),
+    funnel("opened_settings", "checked_health", "acquisition", "Open settings, check health"),
   ],
 };
 
@@ -60,7 +60,7 @@ test("a free plan drafts every journey, including use after the aha moment", () 
   assert.equal(plan.events.find((event) => event.route === "/login").name, "login");
   assert.deepEqual(
     plan.funnels.map((item) => item.bucket),
-    ["activation", "retention"],
+    ["activation", "acquisition"],
   );
   assert.deepEqual(
     plan.funnels[1].steps.map((step) => step.event),
@@ -237,6 +237,21 @@ test("an empty funnel list is rejected", () => {
   );
 });
 
+test("a retention funnel is rejected because funnels bucket three ways", () => {
+  assert.throws(
+    () =>
+      completePlan({
+        planTier: "free",
+        projectId: "proj_1",
+        projectName: "Nitro Stack",
+        answers: {},
+        journey,
+        model: { events: model.events, funnels: [funnel("opened_app", "saw_answer", "retention")] },
+      }),
+    /unknown funnel bucket: retention/,
+  );
+});
+
 test("the funnel upload carries every event and the activation ahas", () => {
   const plan = completePlan({
     planTier: "free",
@@ -258,7 +273,7 @@ test("the funnel upload carries every event and the activation ahas", () => {
   assert.equal(upload.funnels.length, plan.funnels.length);
   assert.deepEqual(
     upload.funnels.map((funnel) => funnel.bucket),
-    ["activation", "retention"],
+    ["activation", "acquisition"],
   );
 });
 
@@ -276,12 +291,12 @@ test("the funnel upload dedupes event names and ahas in plan order", () => {
       { name: "opened_app", route: "/", journey: "/", why: "Start." },
       { name: "opened_app", route: "/again", journey: "/again", why: "Start again." },
       { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "The aha." },
-      { name: "checked_health", route: "/health", journey: "/health", why: "Recurring value." },
+      { name: "checked_health", route: "/health", journey: "/health", why: "Post-signup value." },
     ],
     funnels: [
       funnel("opened_app", "saw_answer", "activation", "Open to answer"),
       funnel("opened_app", "saw_answer", "activation", "Open again to answer"),
-      funnel("opened_app", "checked_health", "retention", "Check health"),
+      funnel("opened_app", "checked_health", "acquisition", "Check health"),
     ],
   };
   assert.deepEqual(planEventNames(plan), ["opened_app", "saw_answer", "checked_health"]);
@@ -300,13 +315,13 @@ test("recommended ahas are empty without an activation funnel", () => {
     planTier: "free",
     projectId: "proj_1",
     projectName: "Nitro Stack",
-    summary: "Retention only.",
+    summary: "Acquisition only.",
     answers: {},
     events: [
       { name: "opened_settings", route: "/settings", journey: "/settings", why: "Setup." },
-      { name: "checked_health", route: "/health", journey: "/health", why: "Tend value." },
+      { name: "checked_health", route: "/health", journey: "/health", why: "Post-signup value." },
     ],
-    funnels: [funnel("opened_settings", "checked_health", "retention", "Check health")],
+    funnels: [funnel("opened_settings", "checked_health", "acquisition", "Check health")],
   });
   assert.deepEqual(upload.recommended_ahas, []);
   assert.deepEqual(upload.events, ["opened_settings", "checked_health"]);
@@ -324,5 +339,6 @@ test("the plan prompt asks for every journey and a funnel bucket", () => {
   assert.match(prompt, /every journey in the map/);
   assert.match(prompt, /map missed/);
   assert.match(prompt, /Identify the value events first/);
-  assert.match(prompt, /tend existing value by observing or managing it/);
+  assert.match(prompt, /Do not add a funnel for recurrence/);
+  assert.doesNotMatch(prompt, /retention/);
 });

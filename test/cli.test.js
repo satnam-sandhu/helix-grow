@@ -240,7 +240,7 @@ test("init drafts from source when rhumb fails", async () => {
             { name: "opened_doc", route: "/doc", why: "The user opens a document." },
             { name: "edited_page", route: "/doc/:id", why: "The user edits the current page." },
           ],
-          funnels: [sampleFunnel("opened_doc", "edited_page", "retention", "Edit after opening")],
+          funnels: [sampleFunnel("opened_doc", "edited_page", "activation", "Open a doc to edit")],
         });
         return { code: 0 };
       }
@@ -574,7 +574,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.deepEqual(installed.args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
   assert.match(drafted.args.at(-1), /Name every journey in the map/);
   assert.match(drafted.args.at(-1), /will not match a route letter for letter/);
-  assert.match(drafted.args.at(-1), /tend existing value by observing or managing it/);
+  assert.match(drafted.args.at(-1), /Do not add a funnel for recurrence/);
   assert.equal(instrumented.command, "opencode");
   assert.deepEqual(instrumented.args.slice(0, 4), ["run", "--standalone", "--auto", "--model"]);
   assert.equal(instrumented.args[4], "anthropic/claude-sonnet-4-6");

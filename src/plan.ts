@@ -17,7 +17,7 @@ export type PlanFunnelStep = {
 };
 
 export type PlanFunnel = {
-  bucket: "activation" | "acquisition" | "monetization" | "retention";
+  bucket: "activation" | "acquisition" | "monetization";
   label: string;
   note?: string;
   steps: PlanFunnelStep[];
@@ -71,7 +71,7 @@ export type ExistingInstrumentation = {
   cauldron: boolean;
 };
 
-const FUNNEL_BUCKETS = ["activation", "acquisition", "monetization", "retention"] as const;
+const FUNNEL_BUCKETS = ["activation", "acquisition", "monetization"] as const;
 
 type JourneyPath = { end: string; steps: string[] };
 
@@ -149,9 +149,9 @@ export function planBrief(input: {
     "A funnel ends at one terminal event and belongs to exactly one bucket, but an event may be a terminal in one funnel and an entry in another. Classify each funnel by its terminal event:",
     "acquisition: an arrival event that happens before the user has value (visit, signup, account created, invite accepted).",
     "activation: first occurrence of a value event for that user - the first value milestone. A compound aha names several value events, and each is its own activation funnel.",
-    "retention: recurrence of a value event in a later window - either repeat the core action again, or tend existing value by observing or managing it (check health, check balances, scroll a feed). Not first occurrence. Not one-time setup (theme, rename, config, currency) and not corrections (edit, delete).",
     "monetization: a revenue event (checkout, subscribe, payment, upgrade).",
-    "A value event can appear in both activation and retention; the bucket carries whether it is first occurrence or recurrence. The join event (sign_up_completed, account created, invite accepted) is the terminal of the acquisition funnel and the entry of the activation funnels - emit both.",
+    "The join event (sign_up_completed, account created, invite accepted) is the terminal of the acquisition funnel and the entry of the activation funnels - emit both.",
+    "Do not add a funnel for recurrence or post-aha use, such as repeating the core action, tending existing value, one-time setup, or corrections. Those events stay in the event list.",
     "A bucket may be empty. Name at least one funnel.",
     "Each funnel step event is one of the event names in this plan. The first step role is entry, the last is aha (the value event), and every step between them is connecting. Use two to twelve steps.",
     "",
