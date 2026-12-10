@@ -1,6 +1,6 @@
 {
   "name": "helix-grow",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Helix Grow CLI. Login, project binding, and OpenCode install of the Cauldron SDK.",
   "license": "UNLICENSED",
   "author": "Satnam Sandhu",
