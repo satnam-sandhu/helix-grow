@@ -4,9 +4,11 @@ import { useState } from "react";
 import { C, statusOf } from "../theme.js";
 import { playSound } from "../sound.js";
 import { Banner } from "../components/Logo.js";
+import { Frame } from "../components/Frame.js";
 import { Pill } from "../components/Pill.js";
 import { KeyHints } from "../components/KeyHints.js";
 import type { Experiment } from "../context.js";
+import { useTerminalSize } from "../hooks.js";
 
 type BranchInputProps = {
   card: Experiment;
@@ -20,6 +22,7 @@ export function BranchInput({ card, settings, onBack, onSubmit }: BranchInputPro
   const [branch, setBranch] = useState(defaultBranch);
   const [message, setMessage] = useState<string | null>(null);
   const status = statusOf(card.status);
+  const { rows } = useTerminalSize();
 
   useInput((input, key) => {
     if (key.escape) {
@@ -51,7 +54,10 @@ export function BranchInput({ card, settings, onBack, onSubmit }: BranchInputPro
   });
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame
+      rows={rows}
+      footer={<KeyHints hints="type branch  ⌫ delete  ⏎ start  esc cancel" />}
+    >
       <Banner title={`experiments › ${card.code} › implement`} />
       <Box marginTop={1} flexDirection="column">
         <Box gap={1}>
@@ -81,6 +87,20 @@ export function BranchInput({ card, settings, onBack, onSubmit }: BranchInputPro
         </Text>
       </Box>
 
+      <Box
+        marginTop={1}
+        flexGrow={1}
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={C.border}
+        paddingX={1}
+      >
+        <Text color={C.muted}>what happens</Text>
+        <Text color={C.text}>1. OpenCode reads the repo and applies the experiment.</Text>
+        <Text color={C.text}>2. The CLI commits every change on this branch.</Text>
+        <Text color={C.text}>3. Helix records the branch and commit; a PR from it is linked.</Text>
+      </Box>
+
       {card.status !== "ready" ? (
         <Box marginTop={1}>
           <Text color={C.amber}>
@@ -94,10 +114,6 @@ export function BranchInput({ card, settings, onBack, onSubmit }: BranchInputPro
           <Text color={C.red}>{message}</Text>
         </Box>
       ) : null}
-
-      <Box marginTop={1}>
-        <KeyHints hints="type branch  ⌫ delete  ⏎ start  esc cancel" />
-      </Box>
-    </Box>
+    </Frame>
   );
 }

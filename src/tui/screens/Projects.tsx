@@ -4,8 +4,10 @@ import { useMemo, useState } from "react";
 import { C } from "../theme.js";
 import { playSound } from "../sound.js";
 import { Banner } from "../components/Logo.js";
+import { Frame } from "../components/Frame.js";
 import { KeyHints } from "../components/KeyHints.js";
 import { flattenProjects, type TuiContext } from "../context.js";
+import { useTerminalSize } from "../hooks.js";
 import { truncate } from "../util.js";
 
 type ProjectsProps = {
@@ -17,6 +19,7 @@ type ProjectsProps = {
 
 export function Projects({ context, settings, onBack, onSelect }: ProjectsProps) {
   const rows = useMemo(() => flattenProjects(context.orgs), [context.orgs]);
+  const { rows: terminalRows } = useTerminalSize();
   const [selected, setSelected] = useState(() => {
     const index = rows.findIndex((row) => row.project.id === context.project?.id);
     return index >= 0 ? index : 0;
@@ -64,11 +67,21 @@ export function Projects({ context, settings, onBack, onSelect }: ProjectsProps)
   });
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame
+      rows={terminalRows}
+      footer={<KeyHints hints="↑↓ move  ⏎ link project  esc back" />}
+    >
       <Banner title="project" />
       <Text color={C.dim}>Choose the Helix project this repository instruments.</Text>
 
-      <Box marginTop={1} flexDirection="column">
+      <Box
+        marginTop={1}
+        flexGrow={1}
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={C.border}
+        paddingX={1}
+      >
         {rows.length === 0 ? (
           <Box borderStyle="round" borderColor={C.border} paddingX={1}>
             <Text color={C.text}>No projects yet. Finish Product DNA in Helix first.</Text>
@@ -105,10 +118,6 @@ export function Projects({ context, settings, onBack, onSelect }: ProjectsProps)
           </Text>
         </Box>
       ) : null}
-
-      <Box marginTop={1}>
-        <KeyHints hints="↑↓ move  ⏎ link project  esc back" />
-      </Box>
-    </Box>
+    </Frame>
   );
 }

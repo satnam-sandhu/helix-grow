@@ -7,8 +7,69 @@ import { playSound } from "../sound.js";
 import { Banner, Logo } from "../components/Logo.js";
 import { KeyHints } from "../components/KeyHints.js";
 import { Menu, type MenuItem } from "../components/Menu.js";
+import { Frame } from "../components/Frame.js";
 import type { TuiContext } from "../context.js";
 import { displayPath } from "../util.js";
+
+const DETAILS: Record<
+  string,
+  { title: string; body: string; bullets: string[]; tip: string }
+> = {
+  experiments: {
+    title: "Experiments",
+    body: "Review the cards the suggestion agent stored, then ship a ready one.",
+    bullets: [
+      "Filter by status with f",
+      "Open a card for control, variant, and metric",
+      "Implement a ready card on a branch",
+    ],
+    tip: "The CLI refuses thin, blocked, and live cards.",
+  },
+  instrument: {
+    title: "Instrument",
+    body: "Plan the journeys, save funnels, install the Cauldron SDK, and add track calls.",
+    bullets: [
+      "Rhumb maps the routes in this repo",
+      "OpenCode drafts the plan, then edits the code",
+      "Checkpoints let a later run resume",
+    ],
+    tip: "This runs grow init --yes for the linked project.",
+  },
+  doctor: {
+    title: "Doctor",
+    body: "Check the session, project, Cauldron ingest, OpenCode, and Rhumb.",
+    bullets: ["Run it after login", "Run it after init", "Run it when events look wrong"],
+    tip: "The checks read live state; nothing is changed.",
+  },
+  projects: {
+    title: "Project",
+    body: "Link this repository to another Helix project.",
+    bullets: [
+      "Projects come from your organizations",
+      "The selected project scopes the cards",
+      "Product DNA must be complete before init",
+    ],
+    tip: "grow project use is the same command without the TUI.",
+  },
+  sync: {
+    title: "Sync",
+    body: "Re-push the saved journey map and funnels without running OpenCode.",
+    bullets: ["Reads .helix state in this repo", "No model calls", "Useful after editing the plan"],
+    tip: "Sync is safe to run as often as you like.",
+  },
+  settings: {
+    title: "Settings",
+    body: "Sound and animation for this shell.",
+    bullets: ["Sound is off by default", "Tiny WAVs played by the system", "Stored in ~/.helix/grow.json"],
+    tip: "Tokens live in the same file; only tui changes here.",
+  },
+  quit: {
+    title: "Quit",
+    body: "Leave the interactive shell.",
+    bullets: ["Ctrl+C works anywhere", "Your session stays logged in"],
+    tip: "Run grow again to reopen the TUI.",
+  },
+};
 
 type HomeProps = {
   context: TuiContext;
@@ -37,7 +98,7 @@ export function Home({
   onRefresh,
   onQuit,
 }: HomeProps) {
-  const { columns } = useTerminalSize();
+  const { columns, rows } = useTerminalSize();
   const tick = useTick(90, settings.animations);
   const [selected, setSelected] = useState(0);
   const implemented = context.experiments.filter(
@@ -156,8 +217,14 @@ export function Home({
     }
   });
 
+  const selectedItem = items[selected];
+  const detail = DETAILS[selectedItem.id];
+
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame
+      rows={rows}
+      footer={<KeyHints hints="↑↓ move  ⏎ open  ? help  r refresh  q quit" />}
+    >
       <Logo tick={tick} animations={settings.animations} width={columns} />
       <Box flexDirection="row" marginBottom={1}>
         <Text color={C.cyan}>◆ </Text>
@@ -168,13 +235,48 @@ export function Home({
         <Text color={C.dim}>{context.user?.email ?? "signed out"}</Text>
       </Box>
 
-      <Box flexDirection={columns >= 92 ? "row" : "column"} gap={2}>
-        <Box flexDirection="column" flexGrow={1}>
+      <Box flexDirection={columns >= 92 ? "row" : "column"} gap={2} flexGrow={1}>
+        <Box
+          flexDirection="column"
+          flexGrow={columns >= 150 ? 0 : 1}
+          width={columns >= 150 ? 58 : undefined}
+          borderStyle="round"
+          borderColor={C.border}
+          paddingX={1}
+        >
           <Banner title="home" />
-          <Box marginTop={1}>
-            <Menu items={items} selected={selected} width={columns} />
+          <Box marginTop={1} flexGrow={1}>
+            <Menu
+              items={items}
+              selected={selected}
+              width={columns >= 150 ? 58 : columns}
+            />
           </Box>
+          <Text color={C.dim}>Pick a command, or press ? for the key map.</Text>
         </Box>
+
+        {columns >= 150 && detail ? (
+          <Box
+            flexDirection="column"
+            flexGrow={1}
+            borderStyle="round"
+            borderColor={C.border}
+            paddingX={1}
+          >
+            <Text bold color={C.cyan}>{detail.title}</Text>
+            <Text color={C.muted}>{detail.body}</Text>
+            <Box marginTop={1} flexDirection="column">
+              <Text color={C.muted}>what it does</Text>
+              {detail.bullets.map((bullet) => (
+                <Text key={bullet} color={C.text}>
+                  • {bullet}
+                </Text>
+              ))}
+            </Box>
+            <Box flexGrow={1} />
+            <Text color={C.dim}>{detail.tip}</Text>
+          </Box>
+        ) : null}
 
         {columns >= 92 ? (
           <Box
@@ -212,13 +314,13 @@ export function Home({
                     : "Cards are waiting for a bigger sample."}
               </Text>
             </Box>
+            <Box flexGrow={1} />
+            <Text color={C.dim}>
+              {settings.sound ? "sound on" : "sound off"} · {settings.animations ? "motion on" : "motion off"}
+            </Text>
           </Box>
         ) : null}
       </Box>
-
-      <Box marginTop={1}>
-        <KeyHints hints="↑↓ move  ⏎ open  ? help  r refresh  q quit" />
-      </Box>
-    </Box>
+    </Frame>
   );
 }

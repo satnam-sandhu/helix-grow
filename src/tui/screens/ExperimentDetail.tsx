@@ -5,6 +5,7 @@ import { C, implementationOf, statusOf } from "../theme.js";
 import { useTerminalSize } from "../hooks.js";
 import { playSound } from "../sound.js";
 import { Banner } from "../components/Logo.js";
+import { Frame } from "../components/Frame.js";
 import { Pill } from "../components/Pill.js";
 import { KeyHints } from "../components/KeyHints.js";
 import type { Experiment } from "../context.js";
@@ -18,7 +19,7 @@ type DetailProps = {
 };
 
 export function ExperimentDetail({ card, settings, onBack, onImplement }: DetailProps) {
-  const { columns } = useTerminalSize();
+  const { columns, rows } = useTerminalSize();
   const [message, setMessage] = useState<string | null>(null);
   const status = statusOf(card.status);
   const impl = card.implementation ? implementationOf(card.implementation.status) : null;
@@ -46,7 +47,14 @@ export function ExperimentDetail({ card, settings, onBack, onImplement }: Detail
   });
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame
+      rows={rows}
+      footer={
+        <KeyHints
+          hints={`i implement${card.implementation?.prUrl ? "  o open PR" : ""}  esc back`}
+        />
+      }
+    >
       <Banner title={`experiments › ${card.code}`} />
       <Box marginTop={1} flexDirection="column">
         <Box gap={1}>
@@ -81,7 +89,12 @@ export function ExperimentDetail({ card, settings, onBack, onImplement }: Detail
         </Box>
       </Box>
 
-      <Box marginTop={1} flexDirection={columns >= 100 ? "row" : "column"} gap={2}>
+      <Box
+        marginTop={1}
+        flexGrow={1}
+        flexDirection={columns >= 100 ? "row" : "column"}
+        gap={2}
+      >
         <Box
           flexDirection="column"
           flexGrow={1}
@@ -140,12 +153,6 @@ export function ExperimentDetail({ card, settings, onBack, onImplement }: Detail
           <Text color={message.startsWith("Opened") ? C.green : C.red}>{message}</Text>
         </Box>
       ) : null}
-
-      <Box marginTop={1}>
-        <KeyHints
-          hints={`i implement${card.implementation?.prUrl ? "  o open PR" : ""}  esc back`}
-        />
-      </Box>
-    </Box>
+    </Frame>
   );
 }

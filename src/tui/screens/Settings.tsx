@@ -4,9 +4,11 @@ import { configPath } from "../../config.js";
 import { C } from "../theme.js";
 import { playSound } from "../sound.js";
 import { Banner } from "../components/Logo.js";
+import { Frame } from "../components/Frame.js";
 import { Pill } from "../components/Pill.js";
 import { KeyHints } from "../components/KeyHints.js";
 import type { GrowConfig } from "../../config.js";
+import { useTerminalSize } from "../hooks.js";
 
 type SettingsProps = {
   settings: { sound: boolean; animations: boolean };
@@ -25,6 +27,7 @@ export function Settings({
   onBack,
   onChange,
 }: SettingsProps) {
+  const { rows } = useTerminalSize();
   useInput((input, key) => {
     if (key.escape || input === "q") {
       onBack();
@@ -43,7 +46,7 @@ export function Settings({
   });
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame rows={rows} footer={<KeyHints hints="s sound  a animations  esc back" />}>
       <Banner title="settings" />
       <Text color={C.dim}>Stored in {configPath()}</Text>
 
@@ -64,17 +67,24 @@ export function Settings({
         />
       </Box>
 
-      <Box marginTop={1} flexDirection="column" borderStyle="round" borderColor={C.border} paddingX={1}>
+      <Box
+        marginTop={1}
+        flexGrow={1}
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={C.border}
+        paddingX={1}
+      >
         <Text color={C.muted}>context</Text>
         <Text color={C.text}>API {config.apiUrl}</Text>
         <Text color={C.text}>Project {projectName ?? "not selected"}</Text>
         <Text color={C.dim}>Repo {repo}</Text>
+        <Box flexGrow={1} />
+        <Text color={C.dim}>
+          The TUI stores only sound and animation here. Tokens stay in the same file.
+        </Text>
       </Box>
-
-      <Box marginTop={1}>
-        <KeyHints hints="s sound  a animations  esc back" />
-      </Box>
-    </Box>
+    </Frame>
   );
 }
 

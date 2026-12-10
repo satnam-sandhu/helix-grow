@@ -5,6 +5,7 @@ import { C, implementationOf, statusOf } from "../theme.js";
 import { useTerminalSize } from "../hooks.js";
 import { playSound } from "../sound.js";
 import { Banner } from "../components/Logo.js";
+import { Frame } from "../components/Frame.js";
 import { Chip, Pill } from "../components/Pill.js";
 import { KeyHints } from "../components/KeyHints.js";
 import type { Experiment, TuiContext } from "../context.js";
@@ -38,7 +39,7 @@ export function Experiments({
   onImplement,
   onRefresh,
 }: ExperimentsProps) {
-  const { columns } = useTerminalSize();
+  const { columns, rows } = useTerminalSize();
   const [filter, setFilter] = useState<Filter>("all");
   const [selected, setSelected] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -125,7 +126,10 @@ export function Experiments({
   });
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame
+      rows={rows}
+      footer={<KeyHints hints="↑↓ move  ⏎ open  i implement  f filter  r refresh  esc back" />}
+    >
       <Banner title="experiments" />
       <Text color={C.dim}>
         {context.project?.name ?? "no project"} · {context.experiments.length} cards stored
@@ -142,8 +146,19 @@ export function Experiments({
         ))}
       </Box>
 
-      <Box marginTop={1} flexDirection={columns >= 100 ? "row" : "column"} gap={2}>
-        <Box flexDirection="column" flexGrow={1}>
+      <Box
+        marginTop={1}
+        flexGrow={1}
+        flexDirection={columns >= 100 ? "row" : "column"}
+        gap={2}
+      >
+        <Box
+          flexDirection="column"
+          flexGrow={1}
+          borderStyle="round"
+          borderColor={C.border}
+          paddingX={1}
+        >
           {cards.length === 0 ? (
             <Box
               borderStyle="round"
@@ -198,11 +213,7 @@ export function Experiments({
           <Text color={message.startsWith("Refreshing") ? C.amber : C.red}>{message}</Text>
         </Box>
       ) : null}
-
-      <Box marginTop={1}>
-        <KeyHints hints="↑↓ move  ⏎ open  i implement  f filter  r refresh  esc back" />
-      </Box>
-    </Box>
+    </Frame>
   );
 }
 

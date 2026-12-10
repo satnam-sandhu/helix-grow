@@ -5,6 +5,7 @@ import { C } from "../theme.js";
 import { useTick, useTerminalSize } from "../hooks.js";
 import { playSound } from "../sound.js";
 import { Banner } from "../components/Logo.js";
+import { Frame } from "../components/Frame.js";
 import { Pill } from "../components/Pill.js";
 import { KeyHints } from "../components/KeyHints.js";
 import { Progress, Sparkles, Timeline, type RunStep } from "../components/Timeline.js";
@@ -30,7 +31,7 @@ export function Run({ title, args, settings, onBack, onComplete }: RunProps) {
   const [now, setNow] = useState(() => Date.now());
   const completed = useRef(false);
   const spinner = useTick(80, settings.animations && status === "running");
-  const { columns } = useTerminalSize();
+  const { columns, rows } = useTerminalSize();
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 500);
@@ -117,7 +118,12 @@ export function Run({ title, args, settings, onBack, onComplete }: RunProps) {
   const ok = status === "done" && result?.data?.ok !== false;
 
   return (
-    <Box flexDirection="column" paddingX={1}>
+    <Frame
+      rows={rows}
+      footer={
+        <KeyHints hints={status === "running" ? "running…" : "⏎ or esc back"} />
+      }
+    >
       <Banner title={title} />
       <Box marginTop={1} flexDirection="row">
         <Text color={status === "running" ? C.cyan : ok ? C.green : C.red}>
@@ -127,11 +133,17 @@ export function Run({ title, args, settings, onBack, onComplete }: RunProps) {
         <Text color={C.dim}>  {formatElapsed(startedAt, now)}</Text>
       </Box>
 
-      <Box marginTop={1} flexDirection="column">
-        <Timeline steps={steps} tick={spinner} width={columns} />
-      </Box>
-
-      <Box marginTop={1}>
+      <Box
+        marginTop={1}
+        flexGrow={1}
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={C.border}
+        paddingX={1}
+      >
+        <Box flexDirection="column" flexGrow={1}>
+          <Timeline steps={steps} tick={spinner} width={columns} />
+        </Box>
         <Progress done={done} total={steps.length} />
       </Box>
 
@@ -147,11 +159,7 @@ export function Run({ title, args, settings, onBack, onComplete }: RunProps) {
           <ResultCard result={result} />
         </Box>
       )}
-
-      <Box marginTop={1}>
-        <KeyHints hints={status === "running" ? "running…" : "⏎ or esc back"} />
-      </Box>
-    </Box>
+    </Frame>
   );
 }
 
