@@ -1,4 +1,4 @@
-import { Text } from "ink";
+import { Box, Text } from "ink";
 import { C } from "../theme.js";
 
 const LINES = [
@@ -32,23 +32,24 @@ export function Logo({
     );
   }
   return (
-    <Text>
-      {LINES.map((line, lineIndex) => (
-        <Text key={line}>
-          {[...line].map((char, index) => {
-            const base = BASE[lineIndex] ?? C.cyan;
-            const position = animations ? (tick * 2) % (line.length + 16) : -20;
-            const highlight = animations && Math.abs(index - position) < 4;
-            return (
-              <Text key={`${lineIndex}-${index}`} color={highlight ? C.highlight : base}>
-                {char}
-              </Text>
-            );
-          })}
-          {"\n"}
-        </Text>
-      ))}
-    </Text>
+    <Box flexDirection="column">
+      {LINES.map((line, lineIndex) => {
+        const base = BASE[lineIndex] ?? C.cyan;
+        const position = animations ? (tick * 2) % (line.length + 16) : -20;
+        return (
+          <Text key={line}>
+            {[...line].map((char, index) => {
+              const highlight = animations && Math.abs(index - position) < 4;
+              return (
+                <Text key={`${lineIndex}-${index}`} color={highlight ? C.highlight : base}>
+                  {char}
+                </Text>
+              );
+            })}
+          </Text>
+        );
+      })}
+    </Box>
   );
 }
 

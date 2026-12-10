@@ -163,6 +163,10 @@ test("home shows the context and the command menu", async () => {
   );
   await new Promise((resolve) => setTimeout(resolve, 80));
   const text = frame(view);
+  assert.ok(
+    text.includes("██╗  ██╗███████╗██╗     ██╗██╗  ██╗"),
+    "the logo block renders as contiguous rows",
+  );
   assert.match(text, /Experiments/);
   assert.match(text, /Instrument/);
   assert.match(text, /Doctor/);
