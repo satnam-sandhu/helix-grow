@@ -5,7 +5,17 @@ import type { JourneyRead } from "./rhumb.js";
 
 export const CHECKPOINT_FILE = ".helix/grow-checkpoint.json";
 
-export const INSTRUMENT_STEPS = ["plan", "journey", "funnels", "analytics", "sdk", "install", "track"] as const;
+export const INSTRUMENT_STEPS = [
+  "plan",
+  "journey",
+  "funnels",
+  "analytics",
+  "sdk",
+  "install",
+  "track",
+  "commit",
+  "report",
+] as const;
 
 export type InstrumentStep = (typeof INSTRUMENT_STEPS)[number];
 
@@ -18,6 +28,9 @@ export type SavedRun = {
   completed: InstrumentStep[];
   journeyDocument?: unknown;
   journeyBrief?: string;
+  branch?: string;
+  commit?: string;
+  gatewayRunId?: string;
 };
 
 type CheckpointFile = { runs: SavedRun[] };
@@ -60,6 +73,57 @@ export function clearInstrumentation(dir: string): void {
     return;
   }
   writeFile(file, { runs });
+}
+
+export function readExperiment(
+  dir: string,
+  projectId: string,
+  experimentId: string,
+): {
+  journey: JourneyRead | null;
+  completed: InstrumentStep[];
+  branch: string | null;
+  commit: string | null;
+  gatewayRunId: string | null;
+} | null {
+  const run = readRun(dir, "experiment", experimentId);
+  if (!run || run.projectId !== projectId) return null;
+  return {
+    journey: journeyFrom(run),
+    completed: run.completed,
+    branch: run.branch ?? null,
+    commit: run.commit ?? null,
+    gatewayRunId: run.gatewayRunId ?? null,
+  };
+}
+
+export function saveExperiment(
+  dir: string,
+  input: {
+    projectId: string;
+    experimentId: string;
+    completed: InstrumentStep[];
+    journey?: JourneyRead | null;
+    branch?: string | null;
+    commit?: string | null;
+    gatewayRunId?: string | null;
+  },
+): void {
+  const completed = INSTRUMENT_STEPS.filter((step) => input.completed.includes(step));
+  const run: SavedRun = {
+    implementation: "experiment",
+    id: input.experimentId,
+    projectId: input.projectId,
+    completed,
+  };
+  if (input.journey) {
+    run.journeyDocument = input.journey.document;
+    run.journeyBrief = input.journey.brief;
+  }
+  if (input.branch) run.branch = input.branch;
+  if (input.commit) run.commit = input.commit;
+  if (input.gatewayRunId) run.gatewayRunId = input.gatewayRunId;
+  writeRun(dir, run);
 }
 
 function readRun(dir: string, implementation: ImplementationKind, id: string): SavedRun | null {
@@ -119,5 +183,10 @@ function normalizeRun(value: unknown): SavedRun | null {
   };
   if ("journeyDocument" in run) saved.journeyDocument = run.journeyDocument;
   if (typeof run.journeyBrief === "string") saved.journeyBrief = run.journeyBrief;
+  if (typeof run.branch === "string" && run.branch.trim()) saved.branch = run.branch.trim();
+  if (typeof run.commit === "string" && run.commit.trim()) saved.commit = run.commit.trim();
+  if (typeof run.gatewayRunId === "string" && run.gatewayRunId.trim()) {
+    saved.gatewayRunId = run.gatewayRunId.trim();
+  }
   return saved;
 }

@@ -13,10 +13,10 @@ const INIT = [
 ].join("\n");
 
 const EXPERIMENTS = [
-  "grow exp implement is not built yet.",
+  "grow exp select is not built yet.",
   "grow exp list and grow exp show read the cards the suggestion agent already stored.",
   "An id such as A1 resolves to that card's int_id. I is the letter for acquisition.",
-  "Implement will draft its own plan for that one card, then resume after the last finished step.",
+  "grow exp implement [id] drafts a plan for one ready card, then edits the repository with exposure and the metric event.",
   "The app selects the variant. Cauldron records the exposure. The engine computes lift.",
 ].join("\n");
 

@@ -14,12 +14,22 @@ import {
   type GrowConfig,
 } from "./config.js";
 import { readInstrumentation, saveInstrumentation, type InstrumentStep } from "./checkpoint.js";
+import { readExperiment, saveExperiment } from "./checkpoint.js";
 import {
   findExperiment,
   formatExperiment,
   formatExperimentList,
   parseExperimentList,
+  type ExperimentCard,
 } from "./experiments.js";
+import {
+  experimentImplementBrief,
+  experimentPlanBrief,
+  experimentPlanFile,
+  readExperimentPlan,
+  renderExperimentPlan,
+  type ExperimentPlan,
+} from "./experiment.js";
 import { funnelUpload, readApprovedPlan } from "./plan.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
@@ -43,7 +53,7 @@ import {
 import { emit, type IO, consoleIO } from "./output.js";
 import { phaseNotice } from "./phase.js";
 import { readJourney } from "./rhumb.js";
-import { beginRun, errorLog, LoggedError, toolLog } from "./tui.js";
+import { beginRun, errorLog, LoggedError, toolLog, type GrowRun } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
 
 const execFileAsync = promisify(execFile);
@@ -97,7 +107,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     parsed.kind === "init" ||
     parsed.kind === "sync" ||
     parsed.kind === "exp-list" ||
-    parsed.kind === "exp-show"
+    parsed.kind === "exp-show" ||
+    parsed.kind === "exp-implement"
   ) {
     config = await refreshSession(config, file, apiUrl, options.fetchImpl);
   }
@@ -132,8 +143,19 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
         return await experimentList(io, parsed.flags, client, config);
       case "exp-show":
         return await experimentShow(io, parsed.flags, client, config, parsed.id);
-      case "exp-select":
       case "exp-implement":
+        return await experimentImplement(
+          io,
+          parsed.flags,
+          client,
+          config,
+          env,
+          file,
+          apiUrl,
+          options,
+          parsed.id,
+        );
+      case "exp-select":
         return later(io, parsed.flags, "experiments");
       default:
         return 1;
@@ -914,15 +936,18 @@ function frameworkName(framework: string): string {
 }
 
 function readIngestHost(dir: string, framework: string): string | null {
+  return readEnvValue(dir, envNames(framework).host);
+}
+
+function readEnvValue(dir: string, name: string): string | null {
   const file = path.join(dir, ENV_FILE);
   if (!fs.existsSync(file)) return null;
-  const key = envNames(framework).host;
   const line = fs
     .readFileSync(file, "utf8")
     .split(/\r?\n/)
-    .find((item) => item.startsWith(`${key}=`));
+    .find((item) => item.startsWith(`${name}=`));
   if (!line) return null;
-  const value = line.slice(key.length + 1).trim();
+  const value = line.slice(name.length + 1).trim();
   return value.length > 0 ? value : null;
 }
 
@@ -988,6 +1013,623 @@ function requireProject(config: GrowConfig): string {
     throw new Error("No project selected. Run grow project use <id>.");
   }
   return config.projectId;
+}
+
+const EXPERIMENT_STEPS = [
+  { id: "map", label: "Mapping routes" },
+  { id: "analytics", label: "Checking analytics" },
+  { id: "sdk", label: "Checking the SDK" },
+  { id: "install", label: "Installing packages" },
+  { id: "plan", label: "Drafting the experiment" },
+  { id: "implement", label: "Implementing the experiment" },
+  { id: "commit", label: "Committing the change" },
+  { id: "report", label: "Reporting to Helix" },
+];
+
+/** `map` stores as journey, `implement` stores as track. */
+const EXPERIMENT_CHECKPOINT: Record<string, InstrumentStep> = {
+  map: "journey",
+  analytics: "analytics",
+  sdk: "sdk",
+  install: "install",
+  plan: "plan",
+  implement: "track",
+  commit: "commit",
+  report: "report",
+};
+
+async function experimentImplement(
+  io: IO,
+  flags: GlobalFlags,
+  client: ReturnType<typeof createClient>,
+  config: GrowConfig,
+  env: NodeJS.ProcessEnv,
+  file: string,
+  apiUrl: string,
+  options: RunOptions,
+  requested: string | undefined,
+): Promise<number> {
+  const signed = await signedIn(io, flags, client, config, env, file, apiUrl, options);
+  if (typeof signed === "number") return signed;
+  client = signed.client;
+  config = signed.config;
+  const dir = installRoot(flags.installDir, process.cwd());
+  const linkedPlan = readApprovedPlan(dir);
+  const projectId = linkedPlan?.projectId || requireProject(config);
+
+  const cards = parseExperimentList(await client.get(`/projects/${projectId}/experiments`));
+  const card = chooseExperiment(cards, requested);
+
+  const stored = readExperiment(dir, projectId, card.experimentId);
+  const completed = new Set<InstrumentStep>(stored?.completed ?? []);
+  let journey = stored?.journey ?? null;
+  if (completed.has("journey") && !journey) completed.delete("journey");
+
+  const defaultBranch = `helix/experiment-${card.code.toLowerCase()}`;
+  let branch =
+    completed.has("commit") && stored?.branch
+      ? stored.branch
+      : flags.branch?.trim() || stored?.branch || defaultBranch;
+  let commitSha = stored?.commit ?? "";
+  let gatewayRunId = stored?.gatewayRunId ?? "";
+
+  if (completed.has("report")) {
+    const where = [branch, commitSha ? commitSha.slice(0, 7) : null]
+      .filter((part): part is string => Boolean(part))
+      .join(" @ ");
+    const text = `Experiment ${card.code} is already implemented in ${dir}${where ? ` on ${where}` : ""}.`;
+    emit(
+      io,
+      flags.json,
+      {
+        ok: true,
+        experiment: publicExperiment(card),
+        projectId,
+        resumed: true,
+        plan: null,
+        implementation: { status: "implemented", branch, commit: commitSha || null },
+      },
+      text,
+    );
+    return 0;
+  }
+
+  if (!completed.has("track")) {
+    if (card.status.toLowerCase() !== "ready") {
+      throw new Error(
+        `Experiment ${card.code} is ${card.status}. Implement needs a ready card. Run grow exp list.`,
+      );
+    }
+    if (!card.metricEvent) {
+      throw new Error(
+        `Experiment ${card.code} has no metric event. Re-run its suggestion in Helix, then try again.`,
+      );
+    }
+  }
+
+  const pkgPath = path.join(dir, "package.json");
+  const pkg = fs.existsSync(pkgPath)
+    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
+    : null;
+  const framework = detectFramework(pkg);
+  const names = envNames(framework);
+  const lookup = options.lookupBin ?? whichBin;
+  const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
+  const planFile = experimentPlanFile(card.experimentId);
+  const planPath = path.join(dir, planFile);
+
+  if (!(await lookup("opencode"))) throw new Error("opencode is not on PATH.");
+  if (!completed.has("track")) {
+    await assertExperimentBranch({ dir, env, branch, spawnCommand });
+  }
+
+  const remember = (step: string): void => {
+    const saved = EXPERIMENT_CHECKPOINT[step];
+    if (!saved) return;
+    completed.add(saved);
+    saveExperiment(dir, {
+      projectId,
+      experimentId: card.experimentId,
+      completed: [...completed],
+      journey,
+      branch,
+      commit: commitSha,
+      gatewayRunId,
+    });
+  };
+
+  const view = beginRun(io, {
+    title: `Implementing ${card.code}`,
+    steps: EXPERIMENT_STEPS,
+    json: flags.json,
+    verbose: flags.verbose,
+    tty: io.tty,
+  });
+  const stop = (step: string, err: unknown): number => {
+    const message = err instanceof Error ? err.message : String(err);
+    view.fail(step, message, errorLog(err));
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    return 1;
+  };
+
+  if (completed.has("journey") && journey) {
+    view.skip("map", "Already saved");
+  } else {
+    view.start("map");
+    try {
+      journey = await readJourney({ cwd: dir, env, spawnCommand });
+      await client.post(`/projects/${projectId}/journeys`, {
+        source: "experiment",
+        document: journey.document,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) return stop("map", new Error("The journey map was not saved."));
+      return stop("map", err);
+    }
+    remember("map");
+    view.done("map");
+  }
+
+  let ingestUrl = readIngestHost(dir, framework) ?? "";
+  const keyPresent = Boolean(readEnvValue(dir, names.key));
+  if (ingestUrl && keyPresent) {
+    view.skip("analytics", "Already set up");
+    if (!completed.has("analytics")) remember("analytics");
+  } else {
+    completed.delete("analytics");
+    view.start("analytics");
+    try {
+      await client.post(`/projects/${projectId}/cauldron/stream`, {});
+      const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
+      const secret = requiredField(key, "secret");
+      ingestUrl = requiredField(key, "ingest_url");
+      view.redact(secret);
+      writeProjectEnv(dir, secret, ingestUrl, names);
+    } catch (err) {
+      return stop("analytics", err);
+    }
+    remember("analytics");
+    view.done("analytics", "Tracking key ready");
+  }
+
+  let shouldInstall = false;
+  const sdkPresent = fs.existsSync(path.join(dir, ".helix", "cauldron", "package.json"));
+  const modulePresent = fs.existsSync(path.join(dir, "node_modules", "@helix", "cauldron"));
+  if (completed.has("sdk") && sdkPresent) {
+    view.skip("sdk", "Already added");
+    shouldInstall = !completed.has("install") || !modulePresent;
+  } else {
+    completed.delete("sdk");
+    if (sdkPresent) {
+      shouldInstall = writePackageDependency(dir);
+      view.skip("sdk", "Already added");
+    } else {
+      view.start("sdk");
+      copySdk(dir, options.sdkDir ?? vendorDir());
+      shouldInstall = writePackageDependency(dir);
+      view.done("sdk", frameworkName(framework));
+    }
+    remember("sdk");
+  }
+
+  if (shouldInstall) {
+    view.start("install");
+    let installer = "";
+    try {
+      const install = await selectInstaller(dir, lookup);
+      installer = install.command;
+      const installed = await spawnCommand(install.command, install.args, {
+        cwd: dir,
+        env: install.env ? { ...env, ...install.env } : env,
+      });
+      if (installed.code !== 0) {
+        throw new LoggedError(
+          `${install.command} install failed before OpenCode could implement the experiment.`,
+          toolLog(installed),
+        );
+      }
+    } catch (err) {
+      return stop("install", err);
+    }
+    remember("install");
+    view.done("install", installer);
+  } else {
+    remember("install");
+    view.skip("install", "Already installed");
+  }
+
+  let plan: ExperimentPlan | null = null;
+  if (completed.has("plan")) {
+    try {
+      plan = readExperimentPlan(fs.readFileSync(planPath, "utf8"));
+      view.skip("plan", "Already drafted");
+    } catch {
+      completed.delete("plan");
+    }
+  }
+  if (!plan) {
+    view.start("plan");
+    try {
+      const { result } = await launchExperimentStage({
+        client,
+        projectId,
+        dir,
+        env,
+        card,
+        stage: "plan",
+        planFile,
+        prompt: experimentPlanBrief({
+          card,
+          journey: journey.brief,
+          planFile,
+        }),
+        view,
+        spawnCommand,
+      });
+      if (result.code !== 0) {
+        throw new LoggedError(`OpenCode exited ${result.code}.`, toolLog(result));
+      }
+      if (!fs.existsSync(planPath)) {
+        throw new LoggedError("OpenCode did not write an experiment plan.", toolLog(result));
+      }
+      plan = readExperimentPlan(fs.readFileSync(planPath, "utf8"));
+    } catch (err) {
+      return stop("plan", err);
+    }
+    remember("plan");
+    view.done("plan");
+  }
+
+  const experimentPlan = plan;
+  if (!experimentPlan) {
+    return stop("plan", new Error("The experiment plan is missing."));
+  }
+  if (!flags.json) io.stdout(`\n${renderExperimentPlan(card, experimentPlan)}\n\n`);
+
+  if (completed.has("track")) {
+    view.skip("implement", "Already implemented");
+  } else {
+    view.start("implement");
+    try {
+      const { result, runId } = await launchExperimentStage({
+        client,
+        projectId,
+        dir,
+        env,
+        card,
+        stage: "track",
+        prompt: experimentImplementBrief({
+          card,
+          plan: experimentPlan,
+          env: names,
+          journey: journey.brief,
+        }),
+        view,
+        spawnCommand,
+      });
+      if (result.code !== 0) {
+        throw new LoggedError(`OpenCode exited ${result.code}.`, toolLog(result));
+      }
+      gatewayRunId = runId;
+    } catch (err) {
+      return stop("implement", err);
+    }
+    remember("implement");
+    view.done("implement");
+  }
+
+  let files: string[] = [];
+  if (completed.has("commit")) {
+    view.skip("commit", commitSha ? `Already committed ${commitSha.slice(0, 7)}` : "Already committed");
+  } else {
+    view.start("commit");
+    try {
+      const committed = await commitExperiment({
+        dir,
+        env,
+        branch,
+        card,
+        projectId,
+        spawnCommand,
+      });
+      branch = committed.branch;
+      commitSha = committed.commit;
+      files = committed.files;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await reportExperiment({
+        client,
+        projectId,
+        card,
+        status: "failed",
+        gatewayRunId,
+        branch,
+        error: message,
+      }).catch(() => undefined);
+      return stop("commit", err);
+    }
+    remember("commit");
+    view.done("commit", `${branch} @ ${commitSha.slice(0, 7)}`);
+  }
+
+  if (completed.has("report")) {
+    view.skip("report", "Already reported");
+  } else {
+    view.start("report");
+    try {
+      await reportExperiment({
+        client,
+        projectId,
+        card,
+        status: "implemented",
+        gatewayRunId,
+        branch,
+        commit: commitSha,
+        summary: experimentPlan.summary || card.title,
+        files,
+      });
+    } catch (err) {
+      return stop("report", err);
+    }
+    remember("report");
+    view.done("report");
+  }
+
+  const text = [
+    `Experiment ${card.code} is implemented in ${dir}.`,
+    `Branch ${branch} at ${commitSha.slice(0, 7)}.`,
+    "Helix recorded the implementation. A pull request from this branch or commit links back to the experiment.",
+    `The app selects control or treatment and records the exposure as ${card.experimentId}.`,
+    `${card.metricEvent} is tracked in both arms. The engine computes lift from Cauldron.`,
+  ].join("\n");
+  emit(
+    io,
+    flags.json,
+    {
+      ok: true,
+      experiment: publicExperiment(card),
+      projectId,
+      resumed: stored !== null,
+      ingestUrl: ingestUrl || readIngestHost(dir, framework),
+      envFile: ENV_FILE,
+      plan: experimentPlan,
+      implementation: { status: "implemented", branch, commit: commitSha },
+    },
+    `\n${text}`,
+  );
+  return 0;
+}
+
+async function gitRun(
+  spawnCommand: SpawnCommand,
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  args: string[],
+): Promise<{ code: number; stdout?: string; stderr?: string }> {
+  return spawnCommand("git", args, { cwd: dir, env });
+}
+
+/** Fail before editing when the repository or branch name cannot take the commit. */
+async function assertExperimentBranch(input: {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  branch: string;
+  spawnCommand: SpawnCommand;
+}): Promise<void> {
+  const inside = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "rev-parse",
+    "--is-inside-work-tree",
+  ]);
+  if (inside.code !== 0 || (inside.stdout ?? "").trim() !== "true") {
+    throw new Error(`${input.dir} is not a git repository.`);
+  }
+  const valid = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "check-ref-format",
+    "--branch",
+    input.branch,
+  ]);
+  if (valid.code !== 0) {
+    throw new Error(`"${input.branch}" is not a valid branch name.`);
+  }
+  const current = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "rev-parse",
+    "--abbrev-ref",
+    "HEAD",
+  ]);
+  if (current.code === 0 && (current.stdout ?? "").trim() === input.branch) return;
+  const exists = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${input.branch}`,
+  ]);
+  if (exists.code === 0) {
+    throw new Error(`Branch ${input.branch} already exists. Pass --branch with another name.`);
+  }
+}
+
+/** Create the named branch and commit every pending change on it. */
+async function commitExperiment(input: {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  branch: string;
+  card: ExperimentCard;
+  projectId: string;
+  spawnCommand: SpawnCommand;
+}): Promise<{ branch: string; commit: string; files: string[] }> {
+  const current = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "rev-parse",
+    "--abbrev-ref",
+    "HEAD",
+  ]);
+  const onBranch = current.code === 0 && (current.stdout ?? "").trim() === input.branch;
+  if (!onBranch) {
+    const exists = await gitRun(input.spawnCommand, input.dir, input.env, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `refs/heads/${input.branch}`,
+    ]);
+    if (exists.code === 0) {
+      throw new Error(`Branch ${input.branch} already exists. Pass --branch with another name.`);
+    }
+    const checkout = await gitRun(input.spawnCommand, input.dir, input.env, [
+      "checkout",
+      "-b",
+      input.branch,
+    ]);
+    if (checkout.code !== 0) {
+      throw new LoggedError(`Could not create branch ${input.branch}.`, toolLog(checkout));
+    }
+  }
+
+  const status = await gitRun(input.spawnCommand, input.dir, input.env, ["status", "--porcelain"]);
+  if (status.code !== 0) {
+    throw new LoggedError("Could not read git status.", toolLog(status));
+  }
+  if ((status.stdout ?? "").trim().length === 0) {
+    throw new Error("There are no changes to commit.");
+  }
+  const added = await gitRun(input.spawnCommand, input.dir, input.env, ["add", "-A"]);
+  if (added.code !== 0) {
+    throw new LoggedError("Could not stage the change.", toolLog(added));
+  }
+
+  const subject = `Helix experiment ${input.card.code}: ${input.card.title}`
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 72);
+  const body = [
+    `Experiment: ${input.card.code} (exposure id ${input.card.experimentId})`,
+    `Metric: ${input.card.metricEvent}`,
+    `Control: ${input.card.control.slice(0, 500)}`,
+    `Variant: ${input.card.variant.slice(0, 500)}`,
+    `Project: ${input.projectId}`,
+    "Generated by helix-grow.",
+  ].join("\n");
+  const committed = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "commit",
+    "-m",
+    subject,
+    "-m",
+    body,
+  ]);
+  if (committed.code !== 0) {
+    throw new LoggedError("Could not commit the change.", toolLog(committed));
+  }
+
+  const head = await gitRun(input.spawnCommand, input.dir, input.env, ["rev-parse", "HEAD"]);
+  const commitSha = (head.stdout ?? "").trim();
+  if (head.code !== 0 || commitSha.length === 0) {
+    throw new LoggedError("Could not read the commit hash.", toolLog(head));
+  }
+  const shown = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "show",
+    "--pretty=format:",
+    "--name-only",
+    "HEAD",
+  ]);
+  const files = (shown.stdout ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  return { branch: input.branch, commit: commitSha, files };
+}
+
+async function reportExperiment(input: {
+  client: ReturnType<typeof createClient>;
+  projectId: string;
+  card: ExperimentCard;
+  status: "implemented" | "failed";
+  gatewayRunId?: string;
+  branch?: string;
+  commit?: string;
+  summary?: string;
+  files?: string[];
+  error?: string;
+}): Promise<void> {
+  await input.client.post(`/projects/${input.projectId}/experiments/${input.card.experimentId}/runs`, {
+    gateway_run_id: input.gatewayRunId || undefined,
+    status: input.status,
+    branch: input.branch || undefined,
+    commit: input.commit || undefined,
+    summary: input.summary || undefined,
+    files: input.files ?? [],
+    error: input.error || undefined,
+  });
+}
+
+function chooseExperiment(cards: ExperimentCard[], requested: string | undefined): ExperimentCard {  if (requested && requested.trim().length > 0) {
+    const found = findExperiment(cards, requested);
+    if (!found) {
+      throw new Error(`No experiment ${requested.trim().toUpperCase()}. Run grow exp list.`);
+    }
+    return found;
+  }
+  if (cards.length === 0) {
+    throw new Error("No experiments stored for this project. Run grow exp list after a suggestion run.");
+  }
+  if (cards.length === 1) return cards[0];
+  const codes = cards.slice(0, 6).map((card) => card.code).join(", ");
+  throw new Error(`Pass an experiment id: grow exp implement <id>. Codes: ${codes}.`);
+}
+
+function publicExperiment(card: ExperimentCard): Record<string, string | number> {
+  return {
+    id: card.id ?? "",
+    code: card.code,
+    intId: card.intId,
+    experimentId: card.experimentId,
+    title: card.title,
+    metricEvent: card.metricEvent,
+  };
+}
+
+async function launchExperimentStage(input: {
+  client: ReturnType<typeof createClient>;
+  projectId: string;
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  card: ExperimentCard;
+  stage: "plan" | "track";
+  planFile?: string;
+  prompt: string;
+  view: GrowRun;
+  spawnCommand: SpawnCommand;
+}): Promise<{
+  result: { code: number; stdout?: string; stderr?: string };
+  runId: string;
+}> {
+  const gateway = asRecord(
+    await input.client.post(`/projects/${input.projectId}/grow/gateway-token`, {
+      purpose: "experiment",
+      experiment_id: input.card.experimentId,
+    }),
+  );
+  const token = requiredField(gateway, "token");
+  const runId = requiredField(gateway, "run_id");
+  const launch = readOpenCodeLaunch(gateway);
+  input.view.redact(token);
+  try {
+    const result = await launchOpenCode({
+      cwd: input.dir,
+      env: input.env,
+      model: launch.model,
+      providers: launch.providers,
+      apiKeyEnv: launch.apiKeyEnv,
+      clearEnv: launch.clearEnv,
+      token,
+      stage: input.stage,
+      planFile: input.planFile,
+      prompt: input.prompt,
+      spawnCommand: input.spawnCommand,
+    });
+    return { result, runId };
+  } finally {
+    await input.client
+      .post(`/projects/${input.projectId}/grow/gateway-token/${runId}/expire`, {})
+      .catch(() => undefined);
+  }
 }
 
 function later(io: IO, flags: GlobalFlags, kind: "status" | "experiments"): number {

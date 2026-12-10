@@ -7,6 +7,7 @@ export type GlobalFlags = {
   apiUrl?: string;
   installDir?: string;
   project?: string;
+  branch?: string;
 };
 
 export type Parsed =
@@ -101,6 +102,15 @@ export function parseArgs(argv: string[]): Parsed {
       flags.project = arg.slice("--project=".length);
       continue;
     }
+    if (arg === "--branch") {
+      flags.branch = takeValue(argv, i, "--branch");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--branch=")) {
+      flags.branch = arg.slice("--branch=".length);
+      continue;
+    }
     if (arg === "--token") {
       token = takeValue(argv, i, "--token");
       i += 1;
@@ -134,10 +144,22 @@ export function parseArgs(argv: string[]): Parsed {
   if (flags.project && positionals[0] !== "init") {
     return { kind: "error", message: "--project is only valid with grow init" };
   }
+  if (flags.branch !== undefined) {
+    if (flags.branch.trim().length === 0) {
+      return { kind: "error", message: "Missing value for --branch" };
+    }
+    flags.branch = flags.branch.trim();
+  }
 
   const [cmd, sub, extra, overflow] = positionals;
   if (overflow) {
     return { kind: "error", message: `Unexpected argument ${overflow}` };
+  }
+  if (flags.branch !== undefined) {
+    const implementing = cmd === "implement" || (cmd === "exp" && sub === "implement");
+    if (!implementing) {
+      return { kind: "error", message: "--branch is only valid with grow exp implement" };
+    }
   }
 
   switch (cmd) {

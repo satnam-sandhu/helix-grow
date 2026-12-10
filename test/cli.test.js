@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { run } from "../dist/cli.js";
-import { launchOpenCode, opencodeConfig } from "../dist/init.js";
+import { launchOpenCode, opencodeConfig, captureSpawn } from "../dist/init.js";
 
 function approve(question) {
   if (question.startsWith("Select")) return Promise.resolve("1");
@@ -1695,7 +1695,7 @@ test("the launch isolates the run from repository config and instructions", asyn
   let seen;
   await launchOpenCode({
     cwd: os.tmpdir(),
-    env: { PATH: "/usr/bin" },
+    env: { PATH: "/usr/bin", PWD: "/some/other/repo" },
     model: "acme/acme-1",
     providers: {},
     apiKeyEnv: "ACME_API_KEY",
@@ -1704,6 +1704,7 @@ test("the launch isolates the run from repository config and instructions", asyn
     stage: "plan",
     spawnCommand: async (_command, _args, options) => {
       seen = {
+        cwd: options.cwd,
         env: options.env,
         configDir: options.env.OPENCODE_CONFIG_DIR,
         config: JSON.parse(fs.readFileSync(options.env.OPENCODE_CONFIG, "utf8")),
@@ -1711,11 +1712,26 @@ test("the launch isolates the run from repository config and instructions", asyn
       return { code: 0, stdout: "", stderr: "" };
     },
   });
+  assert.equal(seen.cwd, os.tmpdir());
+  assert.equal(seen.env.PWD, os.tmpdir());
+  assert.notEqual(seen.env.PWD, "/some/other/repo");
   assert.equal(seen.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
   assert.equal(seen.env.OPENCODE_DISABLE_CLAUDE_CODE, "1");
   assert.ok(seen.configDir);
   assert.notEqual(seen.configDir, process.env.OPENCODE_CONFIG_DIR);
   assert.ok(seen.config.permissions.length > 0);
+});
+
+test("captureSpawn points PWD at the child cwd", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-pwd-"));
+  const result = await captureSpawn(
+    process.execPath,
+    ["-e", "process.stdout.write(process.env.PWD ?? '')"],
+    { cwd: dir, env: { PWD: "/some/other/repo" } },
+  );
+  assert.equal(result.code, 0);
+  assert.equal(result.stdout, dir);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("exp list and show resolve a letter code to its int id", async () => {
@@ -1799,5 +1815,590 @@ test("exp list and show resolve a letter code to its int id", async () => {
   });
   assert.equal(missingCode, 1);
   assert.match(missing.err.join(""), /No experiment R1/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function experimentCards(overrides = {}) {
+  return [
+    {
+      id: "card_a1",
+      int_id: 4,
+      experiment_id: "4",
+      code: "A1",
+      title: "Fix the activation gate",
+      status: "ready",
+      bucket: "Activation",
+      catalog_id: "cat_1",
+      hypothesis: "A clearer first step activates more teams.",
+      control: "The current first step.",
+      variant: "One field, then the tour.",
+      metric: "workspace_created · expect up",
+      metric_event: "workspace_created",
+      expect: "up",
+      readout: "About 2 weeks",
+      ...overrides,
+    },
+    {
+      id: "card_i1",
+      int_id: 5,
+      experiment_id: "5",
+      code: "I1",
+      title: "Shorten the invite",
+      status: "thin",
+      bucket: "Acquisition",
+      catalog_id: "cat_1",
+      hypothesis: "A shorter invite is accepted more often.",
+      control: "The current invite.",
+      variant: "One line and a button.",
+      metric: "teammate_invite_accepted · expect up",
+      metric_event: "teammate_invite_accepted",
+      expect: "up",
+      readout: "About 10 weeks",
+      hold: "Waiting for more invites.",
+    },
+  ];
+}
+
+function writeExperimentDraft(cwd, prompt = "") {
+  const match = /Write only (\S+)/.exec(prompt);
+  const relative = match ? match[1].replace(/[.,;:]+$/, "") : ".helix/grow-experiment-4-plan.json";
+  const file = path.join(cwd, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      summary: "One field before the tour should lift workspace creation.",
+      venue: "/onboarding",
+      exposure: "app/onboarding/page.tsx",
+      metric: "app/api/workspaces/route.ts",
+      change: "Replace the multi-step intro with one workspace name field, then the tour.",
+      files: ["app/onboarding/page.tsx", "app/api/workspaces/route.ts"],
+    }),
+  );
+}
+
+function experimentPrompt(args) {
+  return String(args?.at(-1) ?? "");
+}
+
+function withGit(base, options = {}) {
+  const calls = [];
+  const sha = options.sha ?? "0123456789abcdef0123456789abcdef01234567";
+  const currentBranch = options.currentBranch ?? "main";
+  const spawn = async (command, args, env) => {
+    if (command !== "git") {
+      if (!base) throw new Error(`unexpected ${command}`);
+      return base(command, args, env);
+    }
+    const line = args.join(" ");
+    calls.push({ args, cwd: env.cwd });
+    if (line === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n" };
+    if (line.startsWith("check-ref-format --branch")) return { code: 0, stdout: `${args.at(-1)}\n` };
+    if (line === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: `${currentBranch}\n` };
+    if (line.startsWith("rev-parse --verify --quiet refs/heads/")) {
+      return { code: options.branchExists ? 0 : 1, stdout: "" };
+    }
+    if (line.startsWith("checkout -b")) return { code: 0, stdout: "" };
+    if (line === "status --porcelain") {
+      return { code: 0, stdout: options.clean ? "" : " M app/evaluate/new/page.tsx\n" };
+    }
+    if (line === "add -A") return { code: 0, stdout: "" };
+    if (line.startsWith("commit -m")) return { code: 0, stdout: "" };
+    if (line === "rev-parse HEAD") return { code: 0, stdout: `${sha}\n` };
+    if (line === "show --pretty=format: --name-only HEAD") {
+      return { code: 0, stdout: "app/evaluate/new/page.tsx\nlib/analytics.ts\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  return { calls, spawn, sha };
+}
+
+function experimentRunResponse() {
+  return json(
+    {
+      id: "11111111-1111-4111-8111-111111111111",
+      status: "implemented",
+      branch: "helix/experiment-a1",
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      pr_number: null,
+      pr_url: null,
+      created_at: "2026-12-11T00:00:00Z",
+      updated_at: "2026-12-11T00:00:00Z",
+    },
+    201,
+  );
+}
+
+test("exp implement writes exposure and the metric call for a ready card", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-impl-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    const href = String(url);
+    seen.push({ href, body: init?.body });
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    if (href.endsWith("/journeys")) {
+      return json({ id: "journey_1", captured_at: "2026-12-04T12:30:00Z" }, 201);
+    }
+    if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+    if (href.endsWith("/cauldron/keys")) {
+      return json({ secret: "hx_live_testkey", prefix: "hx_live_te", ingest_url: "http://ingest.test" });
+    }
+    if (href.endsWith("/grow/gateway-token")) return json(gatewayToken());
+    if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
+    if (href.endsWith("/projects/proj_1/experiments/4/runs")) return experimentRunResponse();
+    return new Response("nope", { status: 404 });
+  };
+  const spawned = [];
+  const spawnCommand = async (command, args, options) => {
+    const record = { command, args, env: options.env };
+    if (command === "opencode") {
+      record.config = JSON.parse(fs.readFileSync(options.env.OPENCODE_CONFIG, "utf8"));
+    }
+    spawned.push(record);
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      const prompt = experimentPrompt(args);
+      if (prompt.startsWith("Draft an experiment plan")) writeExperimentDraft(options.cwd, prompt);
+      return { code: 0, stdout: "OPENCODE TRACE hx_live_testkey\n" };
+    }
+    return { code: 0, stdout: "npm http fetch log\n" };
+  };
+  const git = withGit(spawnCommand);
+
+  const io = capture();
+  const code = await run(["exp", "implement", "a1", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl,
+    lookupBin: async (name) =>
+      name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: git.spawn,
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+  });
+
+  assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
+  assert.match(
+    fs.readFileSync(path.join(root, ".env.local"), "utf8"),
+    /CAULDRON_KEY=hx_live_testkey/,
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).dependencies[
+      "@helix/cauldron"
+    ],
+    "file:.helix/cauldron",
+  );
+  const plan = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix", "grow-experiment-4-plan.json"), "utf8"),
+  );
+  assert.equal(plan.venue, "/onboarding");
+
+  const uploaded = seen.find((call) => call.href.endsWith("/journeys"));
+  assert.deepEqual(JSON.parse(uploaded.body), {
+    source: "experiment",
+    document: JSON.parse(journeyStdout()),
+  });
+  const gateways = seen.filter((call) => call.href.endsWith("/grow/gateway-token"));
+  assert.equal(gateways.length, 2);
+  for (const gateway of gateways) {
+    const body = JSON.parse(gateway.body);
+    assert.equal(body.purpose, "experiment");
+    assert.equal(body.experiment_id, "4");
+  }
+  assert.equal(
+    seen.filter((call) => call.href.endsWith("/grow/gateway-token/run_1/expire")).length,
+    2,
+  );
+  assert.ok(seen.indexOf(uploaded) < seen.indexOf(gateways[0]));
+  assert.ok(seen.indexOf(gateways[0]) < seen.indexOf(gateways[1]));
+
+  const planCall = spawned.find(
+    (call) =>
+      call.command === "opencode" &&
+      experimentPrompt(call.args).startsWith("Draft an experiment plan"),
+  );
+  const implementCall = spawned.find(
+    (call) =>
+      call.command === "opencode" &&
+      experimentPrompt(call.args).startsWith("Implement experiment A1"),
+  );
+  assert.ok(planCall);
+  assert.ok(implementCall);
+  assert.ok(spawned.indexOf(planCall) < spawned.indexOf(implementCall));
+  assert.match(experimentPrompt(implementCall.args), /Experiment id: "4"/);
+  assert.match(experimentPrompt(implementCall.args), /client\.exposure\("4"/);
+  assert.match(experimentPrompt(implementCall.args), /client\.track\("workspace_created"\)/);
+  assert.match(experimentPrompt(implementCall.args), /"control" and "treatment"/);
+  assert.match(experimentPrompt(implementCall.args), /FNV-1a/);
+  assert.match(experimentPrompt(implementCall.args), /\.helix\/cauldron/);
+  assert.doesNotMatch(experimentPrompt(implementCall.args), /hx_live|hx_run/);
+  assert.equal(implementCall.env.ANTHROPIC_API_KEY, "hx_run_testtoken");
+  assert.doesNotMatch(JSON.stringify(implementCall.config), /hx_live|hx_run/);
+
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix", "grow-checkpoint.json"), "utf8"),
+  );
+  const savedRun = checkpoint.runs.find((item) => item.implementation === "experiment");
+  assert.equal(savedRun.id, "4");
+  assert.equal(savedRun.projectId, "proj_1");
+  assert.deepEqual(savedRun.completed, [
+    "plan",
+    "journey",
+    "analytics",
+    "sdk",
+    "install",
+    "track",
+    "commit",
+    "report",
+  ]);
+  assert.equal(savedRun.branch, "helix/experiment-a1");
+  assert.equal(savedRun.commit, git.sha);
+  assert.ok(
+    git.calls.some((call) => call.args.join(" ") === "checkout -b helix/experiment-a1"),
+  );
+  assert.ok(git.calls.some((call) => call.args.join(" ").startsWith("commit -m")));
+  const reported = seen.find(
+    (call) => call.href.endsWith("/projects/proj_1/experiments/4/runs"),
+  );
+  assert.ok(reported);
+  const reportBody = JSON.parse(reported.body);
+  assert.equal(reportBody.status, "implemented");
+  assert.equal(reportBody.gateway_run_id, "run_1");
+  assert.equal(reportBody.branch, "helix/experiment-a1");
+  assert.equal(reportBody.commit, git.sha);
+  assert.deepEqual(reportBody.files, ["app/evaluate/new/page.tsx", "lib/analytics.ts"]);
+
+  const output = JSON.parse(io.out.join(""));
+  assert.equal(output.ok, true);
+  assert.equal(output.experiment.code, "A1");
+  assert.equal(output.experiment.experimentId, "4");
+  assert.equal(output.plan.venue, "/onboarding");
+  assert.equal(output.implementation.branch, "helix/experiment-a1");
+  assert.equal(output.implementation.commit, git.sha);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("exp implement refuses a card that is not ready", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-thin-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    return new Response("nope", { status: 404 });
+  };
+  const spawned = [];
+  const io = capture();
+  const code = await run(["exp", "implement", "I1", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async () => "/usr/bin/opencode",
+    spawnCommand: async (command, args) => {
+      spawned.push(command);
+      return { code: 0 };
+    },
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /Experiment I1 is thin/);
+  assert.deepEqual(spawned, []);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("exp implement refuses a branch that already exists", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-branch-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    return new Response("nope", { status: 404 });
+  };
+  const git = withGit(null, { branchExists: true });
+  const io = capture();
+  const code = await run(
+    ["exp", "implement", "A1", "--install-dir", root, "--branch", "helix/taken"],
+    {
+      io: io.io,
+      configFile: file,
+      env: {},
+      fetchImpl,
+      lookupBin: async () => "/usr/bin/opencode",
+      spawnCommand: git.spawn,
+    },
+  );
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /Branch helix\/taken already exists/);
+  assert.equal(git.calls.some((call) => call.args[0] === "checkout"), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("exp implement rejects an unknown card id", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-missing-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    return new Response("nope", { status: 404 });
+  };
+  const io = capture();
+  const code = await run(["exp", "implement", "R9", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /No experiment R9/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("exp implement resumes after the finished step without touching the repo", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-resume-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix", "grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "experiment",
+          id: "4",
+          projectId: "proj_1",
+          completed: [
+            "plan",
+            "journey",
+            "analytics",
+            "sdk",
+            "install",
+            "track",
+            "commit",
+            "report",
+          ],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "A saved map",
+          branch: "helix/experiment-a1",
+          commit: "abcdef0123456789abcdef0123456789abcdef01",
+          gatewayRunId: "run_1",
+        },
+      ],
+    }),
+  );
+  const seen = [];
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    seen.push(href);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) {
+      return json({ cards: experimentCards({ status: "thin", hold: "Waiting for more people." }) });
+    }
+    return new Response("nope", { status: 404 });
+  };
+  const spawned = [];
+  const io = capture();
+  const code = await run(["exp", "implement", "4", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async () => "/usr/bin/opencode",
+    spawnCommand: async (command) => {
+      spawned.push(command);
+      return { code: 0 };
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(spawned, []);
+  assert.deepEqual(
+    seen.filter((href) => !href.endsWith("/auth/me") && !href.endsWith("/experiments")),
+    [],
+  );
+  const output = JSON.parse(io.out.join(""));
+  assert.equal(output.resumed, true);
+  assert.equal(output.experiment.code, "A1");
+  assert.equal(output.implementation.status, "implemented");
+  assert.equal(output.implementation.branch, "helix/experiment-a1");
+  assert.equal(output.implementation.commit, "abcdef0123456789abcdef0123456789abcdef01");
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("exp implement asks for an id when several cards are stored", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-many-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    return new Response("nope", { status: 404 });
+  };
+  const io = capture();
+  const code = await run(["exp", "implement", "--install-dir", root], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+  });
+  assert.equal(code, 1);
+  assert.match(io.err.join(""), /Pass an experiment id/);
+  assert.match(io.err.join(""), /A1, I1/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("exp implement reuses a working Cauldron key instead of minting another", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-key-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".env.local"),
+    "CAULDRON_KEY=hx_live_existing\nCAULDRON_HOST=http://ingest.test\n",
+  );
+  fs.mkdirSync(path.join(root, ".helix", "cauldron"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".helix", "cauldron", "package.json"), "{}");
+  fs.mkdirSync(path.join(root, "node_modules", "@helix", "cauldron"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix", "grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "experiment",
+          id: "4",
+          projectId: "proj_1",
+          completed: ["journey", "sdk", "install"],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "A saved map",
+        },
+      ],
+    }),
+  );
+
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    const href = String(url);
+    seen.push({ href, body: init?.body });
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    if (href.endsWith("/cauldron/stream") || href.endsWith("/cauldron/keys")) {
+      return new Response("should not mint", { status: 500 });
+    }
+    if (href.endsWith("/grow/gateway-token")) return json(gatewayToken());
+    if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
+    if (href.endsWith("/projects/proj_1/experiments/4/runs")) return experimentRunResponse();
+    return new Response("nope", { status: 404 });
+  };
+  const spawnCommand = async (command, args, options) => {
+    if (command === "rhumb") throw new Error("the saved map should be reused");
+    if (command === "opencode") {
+      const prompt = experimentPrompt(args);
+      if (prompt.startsWith("Draft an experiment plan")) writeExperimentDraft(options.cwd, prompt);
+      return { code: 0, stdout: "" };
+    }
+    throw new Error(`unexpected ${command}`);
+  };
+  const git = withGit(spawnCommand);
+
+  const io = capture();
+  const code = await run(
+    ["exp", "implement", "A1", "--install-dir", root, "--json", "--branch", "helix/custom-a1"],
+    {
+      io: io.io,
+      configFile: file,
+      env: {},
+      fetchImpl,
+      lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+      spawnCommand: git.spawn,
+      sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    },
+  );
+  assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
+  assert.equal(
+    seen.some((call) => call.href.endsWith("/cauldron/keys") || call.href.endsWith("/cauldron/stream")),
+    false,
+  );
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix", "grow-checkpoint.json"), "utf8"),
+  );
+  const saved = checkpoint.runs.find((item) => item.implementation === "experiment");
+  assert.ok(saved.completed.includes("analytics"));
+  assert.ok(saved.completed.includes("commit"));
+  assert.ok(saved.completed.includes("report"));
+  assert.equal(saved.branch, "helix/custom-a1");
+  assert.equal(saved.commit, git.sha);
+  assert.ok(git.calls.some((call) => call.args.join(" ") === "checkout -b helix/custom-a1"));
+  assert.ok(seen.some((call) => call.href.endsWith("/projects/proj_1/experiments/4/runs")));
+  assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /CAULDRON_KEY=hx_live_existing/);
   fs.rmSync(root, { recursive: true, force: true });
 });

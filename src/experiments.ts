@@ -1,5 +1,16 @@
+export type ExperimentImplementation = {
+  status: string;
+  branch: string | null;
+  commit: string | null;
+  prUrl: string | null;
+  updatedAt: string | null;
+};
+
 export type ExperimentCard = {
+  id: string | null;
   intId: number;
+  /** The id the app puts on an exposure. The engine stores the card int as a string. */
+  experimentId: string;
   code: string;
   title: string;
   status: string;
@@ -9,8 +20,12 @@ export type ExperimentCard = {
   control: string;
   variant: string;
   metric: string;
+  /** The event the engine counts a conversion on. */
+  metricEvent: string;
+  expect: "up" | "down" | null;
   readout: string;
   hold: string | null;
+  implementation: ExperimentImplementation | null;
 };
 
 export function parseExperimentList(payload: unknown): ExperimentCard[] {
@@ -24,9 +39,22 @@ export function parseExperimentList(payload: unknown): ExperimentCard[] {
   return cards.map(parseCard);
 }
 
-export function findExperiment(cards: ExperimentCard[], code: string): ExperimentCard | null {
-  const wanted = code.trim().toUpperCase();
-  return cards.find((card) => card.code.toUpperCase() === wanted) ?? null;
+/**
+ * A card by letter code (A1), int id (4), or stored card UUID. Code matching
+ * ignores case, so ``a1`` opens ``A1``.
+ */
+export function findExperiment(cards: ExperimentCard[], reference: string): ExperimentCard | null {
+  const wanted = reference.trim();
+  if (wanted.length === 0) return null;
+  const upper = wanted.toUpperCase();
+  return (
+    cards.find(
+      (card) =>
+        card.code.toUpperCase() === upper ||
+        String(card.intId) === wanted ||
+        (card.id !== null && card.id === wanted),
+    ) ?? null
+  );
 }
 
 export function formatExperimentList(cards: ExperimentCard[]): string {
@@ -38,16 +66,25 @@ export function formatExperimentList(cards: ExperimentCard[]): string {
 
 export function formatExperiment(card: ExperimentCard): string {
   const lines = [
-    `${card.code}  int ${card.intId}`,
+    `${card.code}  int ${card.intId}  exposure ${card.experimentId}`,
     `${card.bucket}  ${card.status}`,
     card.title,
     card.hypothesis,
     `Control  ${card.control}`,
     `Variant  ${card.variant}`,
     `Metric   ${card.metric}`,
+    card.metricEvent ? `Event    ${card.metricEvent}` : null,
     `Readout  ${card.readout}`,
-  ];
+  ].filter((line): line is string => line !== null);
   if (card.hold) lines.push(`Hold     ${card.hold}`);
+  if (card.implementation) {
+    const impl = card.implementation;
+    const where = [impl.branch, impl.commit ? impl.commit.slice(0, 7) : null]
+      .filter((part): part is string => Boolean(part))
+      .join(" @ ");
+    lines.push(`Impl     ${impl.status}${where ? `  ${where}` : ""}`);
+    if (impl.prUrl) lines.push(`PR       ${impl.prUrl}`);
+  }
   return lines.join("\n");
 }
 
@@ -60,8 +97,11 @@ function parseCard(value: unknown): ExperimentCard {
   if (typeof intId !== "number" || !Number.isInteger(intId) || intId < 1) {
     throw new Error("Helix returned an experiment card without int_id.");
   }
+  const expect = text(card.expect).toLowerCase();
   return {
+    id: typeof card.id === "string" && card.id.trim() ? card.id.trim() : null,
     intId,
+    experimentId: experimentId(card.experiment_id, intId),
     code: required(card.code, "code"),
     title: required(card.title, "title"),
     status: required(card.status, "status"),
@@ -71,9 +111,32 @@ function parseCard(value: unknown): ExperimentCard {
     control: text(card.control),
     variant: text(card.variant),
     metric: text(card.metric),
+    metricEvent: text(card.metric_event),
+    expect: expect === "up" || expect === "down" ? expect : null,
     readout: text(card.readout),
     hold: typeof card.hold === "string" && card.hold.trim() ? card.hold.trim() : null,
+    implementation: parseImplementation(card.implementation),
   };
+}
+
+function parseImplementation(value: unknown): ExperimentImplementation | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const status = text(raw.status);
+  if (!status) return null;
+  return {
+    status,
+    branch: text(raw.branch) || null,
+    commit: text(raw.commit) || null,
+    prUrl: text(raw.pr_url) || null,
+    updatedAt: text(raw.updated_at) || null,
+  };
+}
+
+function experimentId(value: unknown, intId: number): string {
+  if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return String(intId);
 }
 
 function required(value: unknown, name: string): string {

@@ -20,6 +20,9 @@ test("rejects a token on commands other than login", () => {
 test("maps experiment aliases", () => {
   assert.equal(parseArgs(["experiments"]).kind, "exp-list");
   assert.equal(parseArgs(["implement", "card_1"]).kind, "exp-implement");
+  const implement = parseArgs(["exp", "implement", "A1"]);
+  assert.equal(implement.kind, "exp-implement");
+  if (implement.kind === "exp-implement") assert.equal(implement.id, "A1");
   const show = parseArgs(["exp", "show", "card_1"]);
   assert.equal(show.kind, "exp-show");
   if (show.kind === "exp-show") assert.equal(show.id, "card_1");
@@ -43,4 +46,16 @@ test("rejects --project outside init and when the value is missing", () => {
   assert.equal(parseArgs(["project", "use", "proj_2", "--project", "proj_2"]).kind, "error");
   assert.equal(parseArgs(["init", "--project="]).kind, "error");
   assert.throws(() => parseArgs(["init", "--project"]), /Missing value for --project/);
+});
+
+test("parses --branch only with experiment implement", () => {
+  const parsed = parseArgs(["exp", "implement", "A1", "--branch", "helix/custom"]);
+  assert.equal(parsed.kind, "exp-implement");
+  if (parsed.kind === "exp-implement") assert.equal(parsed.flags.branch, "helix/custom");
+  const alias = parseArgs(["implement", "A1", "--branch=helix/custom"]);
+  assert.equal(alias.kind, "exp-implement");
+  if (alias.kind === "exp-implement") assert.equal(alias.flags.branch, "helix/custom");
+  assert.equal(parseArgs(["init", "--branch", "helix/custom"]).kind, "error");
+  assert.equal(parseArgs(["exp", "list", "--branch", "helix/custom"]).kind, "error");
+  assert.equal(parseArgs(["exp", "implement", "A1", "--branch="]).kind, "error");
 });

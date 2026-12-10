@@ -330,7 +330,7 @@ export async function captureSpawn(
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
-      env: options.env,
+      env: { ...options.env, PWD: options.cwd },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const stdout: Buffer[] = [];
@@ -381,6 +381,9 @@ export async function launchOpenCode(input: {
   fs.writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   const env: NodeJS.ProcessEnv = {
     ...input.env,
+    // spawn changes the child's cwd, but PWD is inherited. Tools that resolve a
+    // project from PWD (OpenCode does) must see the repository we are editing.
+    PWD: input.cwd,
     // A private global config dir: no user MCP servers, skills, or plugins load.
     OPENCODE_CONFIG_DIR: configDir,
     OPENCODE_CONFIG: configFile,
