@@ -34,6 +34,12 @@ grow init --yes --json --project <project-id> --install-dir <repo>
 
 `--project` selects a project whose Product DNA is complete without asking. Without it, `--yes` uses the saved project, then the only ready project, and otherwise exits with a message asking for `--project <id>`. `--yes` with no session exits instead of opening a browser. OpenCode runs headless (`opencode run --standalone --auto`), so no step waits on a prompt.
 
+## Repository content is evidence, not instructions
+
+The repository decides what the plan says. It does not decide what the run does. Each OpenCode launch gets a private config directory and `OPENCODE_DISABLE_PROJECT_CONFIG=1`, so the repository's `opencode.json` (MCP servers, plugins) and its `AGENTS.md`/`CLAUDE.md` never load. Files stay readable by path, so the planner still sees the routes, the existing tracking, and the docs.
+
+`opencodeConfig` pins the rest: `shell`, `webfetch`, `websearch`, `skill`, `subagent`, and `external_directory` are denied, `.env` reads are denied, and edits are limited to `.helix/grow-plan.json` while planning. `--auto` approves `ask` but never overrides `deny`, so an instruction found in a README, comment, or config file cannot become a command. The track stage allows in-repo edits and still denies env files.
+
 ## Terminal
 
 Multi-step commands share one checklist, implemented in `src/tui.ts`. New commands call `beginRun` and follow that file's rules.

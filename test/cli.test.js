@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { run } from "../dist/cli.js";
-import { launchOpenCode } from "../dist/init.js";
+import { launchOpenCode, opencodeConfig } from "../dist/init.js";
 
 function approve(question) {
   if (question.startsWith("Select")) return Promise.resolve("1");
@@ -1660,6 +1660,62 @@ test("launch writes the engine model config unchanged", async () => {
   assert.equal(seen.env.ACME_API_KEY, "hx_run_secret");
   assert.equal(seen.env.ANTHROPIC_API_KEY, undefined);
   assert.equal(seen.env.DEEPSEEK_API_KEY, undefined);
+});
+
+test("the launch config denies actions a repository could ask for", () => {
+  const config = opencodeConfig("acme/acme-1", {}, { stage: "plan", planFile: ".helix/grow-plan.json" });
+  const rules = config.permissions;
+  const denies = (action) =>
+    rules.some((rule) => rule.action === action && rule.resource === "*" && rule.effect === "deny");
+  for (const action of ["shell", "webfetch", "websearch", "skill", "subagent", "external_directory"]) {
+    assert.ok(denies(action), `${action} should be denied`);
+  }
+  assert.deepEqual(rules.at(-1), {
+    action: "edit",
+    resource: ".helix/grow-plan.json",
+    effect: "allow",
+  });
+  assert.ok(
+    rules.some((rule) => rule.action === "edit" && rule.resource === "*" && rule.effect === "deny"),
+    "planning denies edits outside the plan file",
+  );
+});
+
+test("the track config allows source edits but never env files", () => {
+  const rules = opencodeConfig("acme/acme-1", {}, { stage: "track" }).permissions;
+  const editFor = (resource) =>
+    rules.filter((rule) => rule.action === "edit" && rule.resource === resource).at(-1)?.effect;
+  assert.equal(editFor("*"), "allow");
+  assert.equal(editFor(".env*"), "deny");
+  assert.equal(editFor("*.env*"), "deny");
+  assert.ok(rules.some((rule) => rule.action === "shell" && rule.effect === "deny"));
+});
+
+test("the launch isolates the run from repository config and instructions", async () => {
+  let seen;
+  await launchOpenCode({
+    cwd: os.tmpdir(),
+    env: { PATH: "/usr/bin" },
+    model: "acme/acme-1",
+    providers: {},
+    apiKeyEnv: "ACME_API_KEY",
+    token: "hx_run_secret",
+    prompt: "plan",
+    stage: "plan",
+    spawnCommand: async (_command, _args, options) => {
+      seen = {
+        env: options.env,
+        configDir: options.env.OPENCODE_CONFIG_DIR,
+        config: JSON.parse(fs.readFileSync(options.env.OPENCODE_CONFIG, "utf8")),
+      };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(seen.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+  assert.equal(seen.env.OPENCODE_DISABLE_CLAUDE_CODE, "1");
+  assert.ok(seen.configDir);
+  assert.notEqual(seen.configDir, process.env.OPENCODE_CONFIG_DIR);
+  assert.ok(seen.config.permissions.length > 0);
 });
 
 test("exp list and show resolve a letter code to its int id", async () => {

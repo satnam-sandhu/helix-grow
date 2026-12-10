@@ -316,6 +316,8 @@ async function draftPlan(input: {
       apiKeyEnv: launch.apiKeyEnv,
       clearEnv: launch.clearEnv,
       token,
+      stage: "plan",
+      planFile: PLAN_FILE,
       prompt: planBrief({
         mode: input.mode,
         scope: input.scope,

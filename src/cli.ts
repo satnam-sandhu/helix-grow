@@ -715,6 +715,7 @@ async function init(
       apiKeyEnv: launch.apiKeyEnv,
       clearEnv: launch.clearEnv,
       token,
+      stage: "track",
       prompt: installBrief({
         mode: plan.mode,
         migration: plan.migration,
