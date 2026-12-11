@@ -19,6 +19,7 @@ import {
   findExperiment,
   formatExperiment,
   formatExperimentList,
+  parseExperimentCard,
   parseExperimentList,
   type ExperimentCard,
 } from "./experiments.js";
@@ -156,6 +157,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
           options,
           parsed.id,
         );
+      case "exp-cloud":
+        return await experimentCloud(io, parsed.flags, env, options);
       case "exp-select":
         return later(io, parsed.flags, "experiments");
       default:
@@ -1406,6 +1409,174 @@ async function experimentImplement(
     `\n${text}`,
   );
   return 0;
+}
+
+/**
+ * Cloud entry point: the engine already picked the card and minted the model
+ * token. This runs the same plan/track/commit pipeline without a browser
+ * session, then pushes the branch and writes the sandbox result.
+ */
+async function experimentCloud(
+  io: IO,
+  flags: GlobalFlags,
+  env: NodeJS.ProcessEnv,
+  options: RunOptions,
+): Promise<number> {
+  const projectId = requiredEnv(env, "HELIX_PROJECT_ID");
+  const cardPath = requiredEnv(env, "HELIX_CARD_FILE");
+  const gatewayToken = requiredEnv(env, "HELIX_GATEWAY_TOKEN");
+  const launch = readOpenCodeLaunch(
+    JSON.parse(requiredEnv(env, "HELIX_OPENCODE_LAUNCH")),
+  );
+  const dir = installRoot(flags.installDir, process.cwd());
+  const card = parseExperimentCard(JSON.parse(fs.readFileSync(cardPath, "utf8")));
+  const branch = flags.branch?.trim() || `helix/experiment-${card.code.toLowerCase()}`;
+  const spawnCommand = options.spawnCommand ?? defaultSpawn;
+  const pkgPath = path.join(dir, "package.json");
+  const pkg = fs.existsSync(pkgPath)
+    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
+    : null;
+  const framework = detectFramework(pkg);
+  const names = envNames(framework);
+  const planFile = experimentPlanFile(card.experimentId);
+  const planPath = path.join(dir, planFile);
+
+  const view = beginRun(io, {
+    title: `Implementing ${card.code}`,
+    steps: EXPERIMENT_STEPS,
+    json: flags.json,
+    verbose: flags.verbose,
+    tty: io.tty,
+    reporter: options.reporter,
+  });
+  const stop = (step: string, err: unknown): number => {
+    const message = err instanceof Error ? err.message : String(err);
+    view.fail(step, message, errorLog(err));
+    writeCloudResult(
+      {
+        status: "failed",
+        error: message,
+        experiment_id: card.experimentId,
+        card_id: card.id,
+      },
+      env,
+    );
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    return 1;
+  };
+
+  try {
+    view.start("map");
+    const journey = await readJourney({ cwd: dir, env, spawnCommand });
+    view.done("map");
+
+    // The experiment assumes the repository is already instrumented by Grow.
+    view.skip("analytics", "Using the existing tracking key");
+    view.skip("sdk", "Using the existing SDK");
+    view.skip("install", "Using the installed SDK");
+
+    view.start("plan");
+    const planResult = await launchOpenCode({
+      cwd: dir,
+      env,
+      model: launch.model,
+      providers: launch.providers,
+      apiKeyEnv: launch.apiKeyEnv,
+      clearEnv: launch.clearEnv,
+      token: gatewayToken,
+      stage: "plan",
+      planFile,
+      prompt: experimentPlanBrief({ card, journey: journey.brief, planFile }),
+      spawnCommand,
+    });
+    if (planResult.code !== 0) {
+      throw new LoggedError(`OpenCode exited ${planResult.code}.`, toolLog(planResult));
+    }
+    if (!fs.existsSync(planPath)) {
+      throw new LoggedError("OpenCode did not write an experiment plan.", toolLog(planResult));
+    }
+    const plan = readExperimentPlan(fs.readFileSync(planPath, "utf8"));
+    view.done("plan");
+
+    view.start("implement");
+    const trackResult = await launchOpenCode({
+      cwd: dir,
+      env,
+      model: launch.model,
+      providers: launch.providers,
+      apiKeyEnv: launch.apiKeyEnv,
+      clearEnv: launch.clearEnv,
+      token: gatewayToken,
+      stage: "track",
+      prompt: experimentImplementBrief({
+        card,
+        plan,
+        env: names,
+        journey: journey.brief,
+      }),
+      spawnCommand,
+    });
+    if (trackResult.code !== 0) {
+      throw new LoggedError(`OpenCode exited ${trackResult.code}.`, toolLog(trackResult));
+    }
+    view.done("implement");
+
+    view.start("commit");
+    const committed = await commitExperiment({
+      dir,
+      env,
+      branch,
+      card,
+      projectId,
+      spawnCommand,
+    });
+    view.done("commit", `${committed.branch} @ ${committed.commit.slice(0, 7)}`);
+
+    view.start("report");
+    const pushed = await spawnCommand(
+      "git",
+      ["push", "origin", `HEAD:refs/heads/${committed.branch}`],
+      { cwd: dir, env },
+    );
+    if (pushed.code !== 0) {
+      throw new LoggedError("Could not push the experiment branch.", toolLog(pushed));
+    }
+    const implementation = {
+      status: "implemented",
+      branch: committed.branch,
+      commit: committed.commit,
+      files: committed.files,
+      summary: plan.summary || card.title,
+      experiment_id: card.experimentId,
+      card_id: card.id,
+    };
+    writeCloudResult(implementation, env);
+    view.done("report");
+    emit(
+      io,
+      flags.json,
+      { ok: true, implementation },
+      `Implemented ${card.code} on ${committed.branch}.`,
+    );
+    return 0;
+  } catch (err) {
+    return stop("implement", err);
+  }
+}
+
+function writeCloudResult(result: Record<string, unknown>, env: NodeJS.ProcessEnv): void {
+  const target = env.HELIX_RESULT_FILE?.trim() || "/workspace/result.json";
+  try {
+    fs.writeFileSync(target, `${JSON.stringify(result, null, 2)}\n`);
+  } catch {
+    // A local run has no sandbox result file; the caller reads stdout.
+  }
+}
+
+function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name]?.trim();
+  if (!value) throw new Error(`${name} is not set.`);
+  return value;
 }
 
 async function gitRun(

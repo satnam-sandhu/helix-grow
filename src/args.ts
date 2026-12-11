@@ -26,6 +26,7 @@ export type Parsed =
   | { kind: "exp-show"; id: string; flags: GlobalFlags }
   | { kind: "exp-select"; id: string; flags: GlobalFlags }
   | { kind: "exp-implement"; id?: string; flags: GlobalFlags }
+  | { kind: "exp-cloud"; flags: GlobalFlags }
   | { kind: "error"; message: string };
 
 const EMPTY_FLAGS: GlobalFlags = {
@@ -156,7 +157,9 @@ export function parseArgs(argv: string[]): Parsed {
     return { kind: "error", message: `Unexpected argument ${overflow}` };
   }
   if (flags.branch !== undefined) {
-    const implementing = cmd === "implement" || (cmd === "exp" && sub === "implement");
+    const implementing =
+      cmd === "implement" ||
+      (cmd === "exp" && (sub === "implement" || sub === "cloud"));
     if (!implementing) {
       return { kind: "error", message: "--branch is only valid with grow exp implement" };
     }
@@ -212,9 +215,11 @@ export function parseArgs(argv: string[]): Parsed {
       if (sub === "show" && extra) return { kind: "exp-show", id: extra, flags };
       if (sub === "select" && extra) return { kind: "exp-select", id: extra, flags };
       if (sub === "implement") return { kind: "exp-implement", id: extra, flags };
+      if (sub === "cloud" && !extra) return { kind: "exp-cloud", flags };
       return {
         kind: "error",
-        message: "Usage: grow exp list | show <id> | select <id> | implement [id]",
+        message:
+          "Usage: grow exp list | show <id> | select <id> | implement [id] | cloud",
       };
     default:
       return { kind: "error", message: `Unknown command ${cmd}` };

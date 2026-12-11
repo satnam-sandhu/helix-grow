@@ -28,6 +28,10 @@ export type ExperimentCard = {
   implementation: ExperimentImplementation | null;
 };
 
+export function parseExperimentCard(payload: unknown): ExperimentCard {
+  return parseCard(payload);
+}
+
 export function parseExperimentList(payload: unknown): ExperimentCard[] {
   if (!payload || typeof payload !== "object") {
     throw new Error("Helix returned an empty experiment list.");

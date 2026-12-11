@@ -2402,3 +2402,62 @@ test("exp implement reuses a working Cauldron key instead of minting another", a
   assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /CAULDRON_KEY=hx_live_existing/);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test("exp cloud implements a card from the sandbox and writes result.json", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-cloud-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const cardFile = path.join(root, "card.json");
+  fs.writeFileSync(cardFile, JSON.stringify(experimentCards()[0]));
+  const resultFile = path.join(root, "result.json");
+  const spawned = [];
+  const spawnCommand = async (command, args, options) => {
+    spawned.push({ command, args, env: options.env });
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      const prompt = experimentPrompt(args);
+      if (prompt.startsWith("Draft an experiment plan")) {
+        writeExperimentDraft(options.cwd, prompt);
+      }
+      return { code: 0, stdout: "OPENCODE TRACE hx_run_cloud\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  const git = withGit(spawnCommand);
+  const io = capture();
+  const code = await run(
+    ["exp", "cloud", "--install-dir", root, "--json", "--branch", "helix/experiment-a1"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_CARD_FILE: cardFile,
+        HELIX_GATEWAY_TOKEN: "hx_run_cloud",
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_cloud",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: ["DEEPSEEK_API_KEY"],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    },
+  );
+
+  assert.equal(code, 0);
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "implemented");
+  assert.equal(result.branch, "helix/experiment-a1");
+  assert.equal(result.commit, git.sha);
+  assert.ok(
+    git.calls.some((call) =>
+      call.args.join(" ").startsWith("push origin HEAD:refs/heads/helix/experiment-a1"),
+    ),
+  );
+});
