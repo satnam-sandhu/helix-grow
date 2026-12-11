@@ -393,6 +393,43 @@ type CheckState = "ok" | "missing" | "fail" | "later" | "warn";type Check = {
 
 type IngestStatus = { receiving: boolean; lastEventAt: string | null };
 
+const FIRST_EVENT_WAIT_MS = 45_000;
+const FIRST_EVENT_POLL_MS = 2_000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Give the first event a short window to arrive after install, so the founder
+ * sees it land instead of being told to come back later. A JSON run checks once
+ * and returns, which keeps scripted installs fast.
+ */
+async function waitForFirstEvent(
+  client: ReturnType<typeof createClient>,
+  projectId: string,
+  view: RunReporter,
+  interactive: boolean,
+): Promise<IngestStatus | null> {
+  let status = await readIngestStatus(client, projectId);
+  if (status?.receiving) return status;
+  const configured = Number(process.env.GROW_FIRST_EVENT_WAIT_MS ?? FIRST_EVENT_WAIT_MS);
+  const timeout = Number.isFinite(configured) ? configured : FIRST_EVENT_WAIT_MS;
+  if (!interactive || timeout <= 0) return status;
+  view.start?.("first event", "Waiting for the first event — start your app and use it once");
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    await sleep(FIRST_EVENT_POLL_MS);
+    status = await readIngestStatus(client, projectId);
+    if (status?.receiving) {
+      view.done?.("first event", status.lastEventAt ? `Arrived ${status.lastEventAt}` : "Arrived");
+      return status;
+    }
+  }
+  view.skip?.("first event", "Nothing yet — `grow doctor` shows it the moment one arrives");
+  return status;
+}
+
 async function readIngestStatus(
   client: ReturnType<typeof createClient>,
   projectId: string,
@@ -527,6 +564,7 @@ const INIT_STEPS = [
   { id: "install", label: "Installing packages" },
   { id: "track", label: "Adding a track call" },
   { id: "finish", label: "Finishing" },
+  { id: "first event", label: "Waiting for the first event" },
 ];
 
 async function init(
@@ -783,7 +821,10 @@ async function init(
     if (flags.json) emit(io, true, { ok: false, error: message }, message);
     return 1;
   }
-  const ingest = code === 0 ? await readIngestStatus(client, projectId) : null;
+  const ingest =
+    code === 0
+      ? await waitForFirstEvent(client, projectId, view, !flags.json && Boolean(io.tty))
+      : null;
   const ingestLine =
     ingest === null
       ? ""
