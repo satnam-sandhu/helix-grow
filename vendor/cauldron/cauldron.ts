@@ -1,7 +1,11 @@
 /**
  * Unpublished Helix Cauldron client. One file for the browser and for Node.
- * init stores the key and host. It does not call the network.
+ * init stores the key and host in .env.local. Events go to Helix Cauldron's
+ * hosted ingest endpoint unless the caller passes a host to createClient.
  */
+
+/** Hosted Helix Cauldron ingest. The default target for every track call. */
+export const DEFAULT_INGEST_URL = "https://helix-cauldron-ingest.wekan.company"
 
 export type CollectItem = {
   event_id: string
@@ -120,14 +124,31 @@ export function collectBody(batch: CollectItem[], sentAt = new Date().toISOStrin
   return { sent_at: sentAt, batch: clean }
 }
 
+/** CAULDRON_HOST (or HELIX_CAULDRON_HOST) from the process, when the SDK runs in Node. */
+function envHost(): string | undefined {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+  const value = env?.CAULDRON_HOST?.trim() || env?.HELIX_CAULDRON_HOST?.trim()
+  return value && value.length > 0 ? value : undefined
+}
+
+/**
+ * Host resolution: an explicit host beats the environment, which beats the
+ * hosted endpoint. Pass host: createClient({ key, host: "http://localhost:8091" })
+ * to send to a local or self-hosted Cauldron.
+ */
+export function resolveIngestUrl(host?: string): string {
+  const chosen = host?.trim() || envHost() || DEFAULT_INGEST_URL
+  return chosen.replace(/\/$/, "")
+}
+
 export function createClient(options: {
   key: string
-  host: string
+  host?: string
   anonymousId?: string
   transport?: Transport
   flushMs?: number
 }) {
-  const host = options.host.replace(/\/$/, "")
+  const host = resolveIngestUrl(options.host)
   const anon = anonymousId(options.anonymousId)
   const queue: CollectItem[] = []
   let timer: ReturnType<typeof setTimeout> | undefined

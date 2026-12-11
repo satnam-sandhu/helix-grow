@@ -43,7 +43,7 @@ Flags
   --yes             Accept the project, repository, and migration choice without asking
   --project <id>    With init: use this project without asking (needs Product DNA complete)
   --branch <name>   With exp implement: branch to commit the change on (default helix/experiment-<code>)
-  --api-url <url>   Helix engine (default http://localhost:8000, or HELIX_API_URL)
+  --api-url <url>   Helix engine (default https://helix-engine.wekan.company; HELIX_API_URL overrides)
   --install-dir     Repository OpenCode edits (default: the current directory)
   --help            Show this help
   --version         Print ${VERSION}
@@ -54,4 +54,6 @@ grow exp implement [id] takes one ready card. It maps the repository with Rhumb,
 
 grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.
+
+Commands talk to the cloud engine (https://helix-engine.wekan.company) and grow init points the Cauldron SDK at cloud ingest (https://helix-cauldron-ingest.wekan.company). For local development pass --api-url http://localhost:8000 or set HELIX_API_URL; a loopback host is never saved as the default. The installed SDK reads CAULDRON_HOST, and createClient({ key, host }) overrides it per call. HELIX_CAULDRON_SDK_SPEC swaps the vendored SDK for a published version once one exists.
 `;

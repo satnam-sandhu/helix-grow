@@ -2521,6 +2521,136 @@ test("exp fix applies gaps on a stacked branch and writes result.json", async ()
   assert.ok(String(opencode.args.at(-1)).includes("checkout"));
 });
 
+test("init installs the pinned SDK spec instead of the vendored copy", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-sdk-spec-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }));
+  const spawned = [];
+  const spawnCommand = async (command, args, options) => {
+    spawned.push(command);
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode" && planPrompt(args)) {
+      writeDraft(options.cwd);
+      return { code: 0, stdout: "" };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const output = capture();
+  const code = await run(["init", "--install-dir", root, "--json"], {
+    io: output.io,
+    configFile: file,
+    env: { PATH: "/usr/bin", HELIX_CAULDRON_SDK_SPEC: "@helix/cauldron@0.2.0" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async () => "/usr/bin/opencode",
+    spawnCommand,
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+
+  assert.equal(code, 0);
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.equal(pkg.dependencies["@helix/cauldron"], "@helix/cauldron@0.2.0");
+  assert.equal(fs.existsSync(path.join(root, ".helix", "cauldron")), false);
+  assert.ok(spawned.includes("npm"));
+  assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /CAULDRON_KEY=hx_live_testkey/);
+});
+
+test("exp implement re-keys a repository that was instrumented against a local engine", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-rekey-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".env.local"),
+    "CAULDRON_KEY=hx_live_local\nCAULDRON_HOST=http://127.0.0.1:8091\n",
+  );
+  fs.mkdirSync(path.join(root, ".helix", "cauldron"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".helix", "cauldron", "package.json"), "{}");
+  fs.mkdirSync(path.join(root, "node_modules", "@helix", "cauldron"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix", "grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "experiment",
+          id: "4",
+          projectId: "proj_1",
+          completed: ["journey", "analytics", "sdk", "install"],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "A saved map",
+        },
+      ],
+    }),
+  );
+
+  const seen = [];
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    seen.push(href);
+    if (href.endsWith("/auth/me")) return json(mePayload());
+    if (href.endsWith("/projects/proj_1/experiments")) return json({ cards: experimentCards() });
+    if (href.endsWith("/cauldron/stream")) return json({ stream_id: "stream_1" });
+    if (href.endsWith("/cauldron/keys")) {
+      return json({ secret: "hx_live_cloud", prefix: "hx_live_cl", ingest_url: "http://127.0.0.1:8091" });
+    }
+    if (href.endsWith("/grow/gateway-token")) return json(gatewayToken());
+    if (href.endsWith("/grow/gateway-token/run_1/expire")) return json({ run_id: "run_1" });
+    if (href.endsWith("/projects/proj_1/experiments/4/runs")) return experimentRunResponse();
+    return new Response("nope", { status: 404 });
+  };
+  const spawnCommand = async (command, args, options) => {
+    if (command === "rhumb") throw new Error("the saved map should be reused");
+    if (command === "opencode") {
+      const prompt = experimentPrompt(args);
+      if (prompt.startsWith("Draft an experiment plan")) writeExperimentDraft(options.cwd, prompt);
+      return { code: 0, stdout: "" };
+    }
+    throw new Error(`unexpected ${command}`);
+  };
+  const git = withGit(spawnCommand);
+
+  const io = capture();
+  const code = await run(
+    ["exp", "implement", "A1", "--install-dir", root, "--json", "--branch", "helix/custom-a1"],
+    {
+      io: io.io,
+      configFile: file,
+      env: {},
+      fetchImpl,
+      lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+      spawnCommand: git.spawn,
+      sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    },
+  );
+  assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
+  assert.ok(seen.some((href) => href.endsWith("/cauldron/keys")));
+  const envText = fs.readFileSync(path.join(root, ".env.local"), "utf8");
+  assert.match(envText, /CAULDRON_KEY=hx_live_cloud/);
+  assert.match(envText, /CAULDRON_HOST=https:\/\/helix-cauldron-ingest\.wekan\.company/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test("init --cloud plans and instruments from the sandbox plan", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-cloud-"));
   fs.writeFileSync(

@@ -56,6 +56,11 @@ import {
   installRoot,
   launchOpenCode,
   readOpenCodeLaunch,
+  resolveIngestHost,
+  sdkDeclared,
+  sdkSpec,
+  staleIngestHost,
+  usesVendoredSdk,
   vendorDir,
   writePackageDependency,
   writeProjectEnv,
@@ -710,7 +715,11 @@ async function init(
   let ingestUrl = "";
   if (completed.has("analytics")) {
     const savedHost = readIngestHost(dir, framework);
-    if (savedHost) {
+    if (savedHost && staleIngestHost(savedHost, apiUrl)) {
+      // The key was minted by a local engine. A cloud run mints a new one
+      // instead of shipping a host only this laptop can reach.
+      completed.delete("analytics");
+    } else if (savedHost) {
       view.skip("analytics", "Already set up");
       ingestUrl = savedHost;
     } else {
@@ -723,7 +732,7 @@ async function init(
       await client.post(`/projects/${projectId}/cauldron/stream`, {});
       const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
       const secret = requiredField(key, "secret");
-      ingestUrl = requiredField(key, "ingest_url");
+      ingestUrl = resolveIngestHost(apiUrl, requiredField(key, "ingest_url"));
       view.redact(secret);
       writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
     } catch (err) {
@@ -747,6 +756,7 @@ async function init(
   let failure: LoggedError | null = null;
   let stage: "sdk" | "install" | "track" = "sdk";
   let runId = "";
+  const spec = sdkSpec(env);
   try {
     let shouldInstall = true;
     if (completed.has("sdk")) {
@@ -754,8 +764,8 @@ async function init(
       shouldInstall = !completed.has("install");
     } else {
       view.start("sdk");
-      copySdk(dir, options.sdkDir ?? vendorDir());
-      shouldInstall = writePackageDependency(dir);
+      if (usesVendoredSdk(spec)) copySdk(dir, options.sdkDir ?? vendorDir());
+      shouldInstall = writePackageDependency(dir, spec);
       remember("sdk");
       view.done("sdk", frameworkName(framework));
     }
@@ -809,6 +819,7 @@ async function init(
         ingestUrl,
         journey: journey.brief,
         events: plan.events,
+        sdkSpec: spec,
       }),
       spawnCommand,
     });
@@ -1241,6 +1252,11 @@ async function experimentImplement(
   }
 
   let ingestUrl = readIngestHost(dir, framework) ?? "";
+  if (ingestUrl && staleIngestHost(ingestUrl, apiUrl)) {
+    // A local engine's host cannot receive events from a cloud project.
+    ingestUrl = "";
+    completed.delete("analytics");
+  }
   const keyPresent = Boolean(readEnvValue(dir, names.key));
   if (ingestUrl && keyPresent) {
     view.skip("analytics", "Already set up");
@@ -1252,7 +1268,7 @@ async function experimentImplement(
       await client.post(`/projects/${projectId}/cauldron/stream`, {});
       const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
       const secret = requiredField(key, "secret");
-      ingestUrl = requiredField(key, "ingest_url");
+      ingestUrl = resolveIngestHost(apiUrl, requiredField(key, "ingest_url"));
       view.redact(secret);
       writeProjectEnv(dir, secret, ingestUrl, names);
     } catch (err) {
@@ -1262,21 +1278,22 @@ async function experimentImplement(
     view.done("analytics", "Tracking key ready");
   }
 
+  const spec = sdkSpec(env);
   let shouldInstall = false;
-  const sdkPresent = fs.existsSync(path.join(dir, ".helix", "cauldron", "package.json"));
+  const sdkPresent = sdkDeclared(dir, spec) || fs.existsSync(path.join(dir, ".helix", "cauldron", "package.json"));
   const modulePresent = fs.existsSync(path.join(dir, "node_modules", "@helix", "cauldron"));
   if (completed.has("sdk") && sdkPresent) {
     view.skip("sdk", "Already added");
     shouldInstall = !completed.has("install") || !modulePresent;
   } else {
     completed.delete("sdk");
-    if (sdkPresent) {
-      shouldInstall = writePackageDependency(dir);
+    if (sdkDeclared(dir, spec)) {
+      shouldInstall = writePackageDependency(dir, spec);
       view.skip("sdk", "Already added");
     } else {
       view.start("sdk");
-      copySdk(dir, options.sdkDir ?? vendorDir());
-      shouldInstall = writePackageDependency(dir);
+      if (usesVendoredSdk(spec)) copySdk(dir, options.sdkDir ?? vendorDir());
+      shouldInstall = writePackageDependency(dir, spec);
       view.done("sdk", frameworkName(framework));
     }
     remember("sdk");

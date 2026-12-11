@@ -184,7 +184,7 @@ does not.
 Cloud runs the same command with no terminal:
 
 ```bash
-grow login --token "$HELIX_ACCESS_TOKEN" --api-url https://app.helix.dev
+grow login --token "$HELIX_ACCESS_TOKEN"
 grow init --yes --json --project <project-id> --install-dir <repo>
 grow exp implement A1 --yes --json --install-dir <repo> --branch helix/experiment-a1
 ```
@@ -194,6 +194,40 @@ Without it, `--yes` uses the saved project, then the only ready project, and
 otherwise exits with a message asking for `--project <id>`. `--yes` with no
 session exits instead of opening a browser. OpenCode runs headless
 (`opencode run --standalone --auto`), so no step waits on a prompt.
+
+## Endpoints and overrides
+
+The CLI ships pointed at the deployed Helix, not at a laptop:
+
+| Surface | Default | Override |
+| --- | --- | --- |
+| Engine API (every command) | `https://helix-engine.wekan.company` | `--api-url <url>`, then `HELIX_API_URL`, then a non-loopback `apiUrl` pinned in `~/.helix/grow.json` |
+| Cauldron ingest (the installed SDK) | `https://helix-cauldron-ingest.wekan.company` | `createClient({ key, host })`, then `CAULDRON_HOST` / `HELIX_CAULDRON_HOST` |
+| SDK dependency spec | `file:.helix/cauldron` (vendored copy) | `HELIX_CAULDRON_SDK_SPEC=@helix/cauldron@<version>`, a tarball URL, or another `file:` path |
+
+`grow init` writes the project's `CAULDRON_HOST` into `.env.local` with the key,
+so a customer app follows whichever engine issued the key. The SDK default only
+applies when the host is not passed at all. A cloud engine that reports a
+loopback ingest host (a stale `CAULDRON_INGEST_URL`) gets the hosted endpoint
+instead, and a repository instrumented against a local engine is re-keyed for
+the cloud engine rather than shipped a URL only a laptop can reach.
+
+`@helix/cauldron` is not on npm yet, so the default spec is the copy this CLI
+vendors into `.helix/cauldron`. Publishing moves every install over with
+`HELIX_CAULDRON_SDK_SPEC=@helix/cauldron@<version>` — no code change.
+
+Local development is an explicit choice per run:
+
+```bash
+grow doctor --api-url http://localhost:8000
+# or
+HELIX_API_URL=http://localhost:8000 grow init
+```
+
+A loopback host is never written to `~/.helix/grow.json`: it is a per-run
+override, so a local run does not strand the next one on localhost. Local
+ingest needs `CAULDRON_INGEST_URL=http://127.0.0.1:8091` in `engine/.env`, which
+is what the local engine hands the CLI.
 
 ## Repository content is evidence, not instructions
 
