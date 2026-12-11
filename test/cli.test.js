@@ -2520,3 +2520,74 @@ test("exp fix applies gaps on a stacked branch and writes result.json", async ()
   assert.ok(opencode);
   assert.ok(String(opencode.args.at(-1)).includes("checkout"));
 });
+
+test("init --cloud plans and instruments from the sandbox plan", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-cloud-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const resultFile = path.join(root, "result.json");
+  const spawnCommand = async (command, args, options) => {
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") return { code: 0, stdout: "OPENCODE TRACE hx_run_init\n" };
+    return { code: 0, stdout: "" };
+  };
+  const git = withGit(spawnCommand);
+  const io = capture();
+  const code = await run(
+    ["init", "--cloud", "--install-dir", root, "--json", "--branch", "helix/instrumentation-test"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_PROJECT_NAME: "Nitro Stack",
+        HELIX_PLAN_TIER: "pro",
+        HELIX_GATEWAY_TOKEN: "hx_run_init",
+        HELIX_CAULDRON_KEY: "hx_live_testkey",
+        HELIX_CAULDRON_INGEST_URL: "http://ingest.test",
+        HELIX_PRODUCT_DNA: JSON.stringify({ complete: true, answers: { product_name: "Nitro" } }),
+        HELIX_PLAN_JSON: JSON.stringify({
+          events: ["signup", "workspace_created"],
+          funnels: [
+            {
+              bucket: "activation",
+              label: "Signup to workspace",
+              steps: [
+                { event: "signup", label: "Signup", role: "entry" },
+                { event: "workspace_created", label: "Workspace", role: "aha" },
+              ],
+            },
+          ],
+        }),
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_init",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: ["DEEPSEEK_API_KEY"],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) =>
+        name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    },
+  );
+
+  assert.equal(code, 0, io.err.join(""));
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "implemented");
+  assert.equal(result.branch, "helix/instrumentation-test");
+  assert.equal(result.commit, git.sha);
+  assert.deepEqual(
+    result.plan.events.map((event) => event.name),
+    ["signup", "workspace_created"],
+  );
+  assert.ok(
+    git.calls.some((call) =>
+      call.args.join(" ").startsWith("push origin HEAD:refs/heads/helix/instrumentation-test"),
+    ),
+  );
+});

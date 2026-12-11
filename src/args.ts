@@ -8,6 +8,7 @@ export type GlobalFlags = {
   installDir?: string;
   project?: string;
   branch?: string;
+  cloud?: boolean;
 };
 
 export type Parsed =
@@ -75,6 +76,10 @@ export function parseArgs(argv: string[]): Parsed {
     }
     if (arg === "--verbose") {
       flags.verbose = true;
+      continue;
+    }
+    if (arg === "--cloud") {
+      flags.cloud = true;
       continue;
     }
     if (arg === "--api-url") {
@@ -146,6 +151,9 @@ export function parseArgs(argv: string[]): Parsed {
   if (flags.project && positionals[0] !== "init") {
     return { kind: "error", message: "--project is only valid with grow init" };
   }
+  if (flags.cloud && positionals[0] !== "init") {
+    return { kind: "error", message: "--cloud is only valid with grow init" };
+  }
   if (flags.branch !== undefined) {
     if (flags.branch.trim().length === 0) {
       return { kind: "error", message: "Missing value for --branch" };
@@ -160,9 +168,13 @@ export function parseArgs(argv: string[]): Parsed {
   if (flags.branch !== undefined) {
     const implementing =
       cmd === "implement" ||
+      (cmd === "init" && flags.cloud === true) ||
       (cmd === "exp" && (sub === "implement" || sub === "cloud" || sub === "fix"));
     if (!implementing) {
-      return { kind: "error", message: "--branch is only valid with grow exp implement" };
+      return {
+        kind: "error",
+        message: "--branch is only valid with grow exp implement or grow init --cloud",
+      };
     }
   }
 

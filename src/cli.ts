@@ -32,11 +32,21 @@ import {
   renderExperimentPlan,
   type ExperimentPlan,
 } from "./experiment.js";
-import { funnelUpload, readApprovedPlan } from "./plan.js";
+import {
+  PLAN_FILE,
+  completePlan,
+  funnelUpload,
+  planBrief,
+  readApprovedPlan,
+  readModelPlan,
+  type InstrumentationPlan,
+} from "./plan.js";
+import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import {
   ENV_FILE,
+  SDK_SPEC,
   copySdk,
   defaultSpawn,
   detectFramework,
@@ -102,16 +112,19 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
   const file = options.configFile ?? configPath(env);
   let config = readConfig(file);
   const apiUrl = resolveApiUrl(parsed.flags.apiUrl, env, config);
+  const cloudInitRun =
+    parsed.kind === "init" && parsed.flags.cloud === true;
   if (
-    parsed.kind === "whoami" ||
-    parsed.kind === "project-list" ||
-    parsed.kind === "project-use" ||
-    parsed.kind === "doctor" ||
-    parsed.kind === "init" ||
-    parsed.kind === "sync" ||
-    parsed.kind === "exp-list" ||
-    parsed.kind === "exp-show" ||
-    parsed.kind === "exp-implement"
+    !cloudInitRun &&
+    (parsed.kind === "whoami" ||
+      parsed.kind === "project-list" ||
+      parsed.kind === "project-use" ||
+      parsed.kind === "doctor" ||
+      parsed.kind === "init" ||
+      parsed.kind === "sync" ||
+      parsed.kind === "exp-list" ||
+      parsed.kind === "exp-show" ||
+      parsed.kind === "exp-implement")
   ) {
     config = await refreshSession(config, file, apiUrl, options.fetchImpl);
   }
@@ -137,7 +150,9 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "doctor":
         return await doctor(io, parsed.flags, client, config, options.lookupBin ?? whichBin);
       case "init":
-        return await init(io, parsed.flags, client, config, env, file, apiUrl, options);
+        return parsed.flags.cloud
+          ? await cloudInit(io, parsed.flags, env, options)
+          : await init(io, parsed.flags, client, config, env, file, apiUrl, options);
       case "sync":
         return await sync(io, parsed.flags, client, config, options);
       case "status":
@@ -1797,6 +1812,281 @@ async function assertExperimentBranch(input: {
 }
 
 /** Create the named branch and commit every pending change on it. */
+const CLOUD_INIT_STEPS = [
+  { id: "check", label: "Checking instrumentation" },
+  { id: "map", label: "Mapping routes" },
+  { id: "plan", label: "Drafting the plan" },
+  { id: "sdk", label: "Adding the SDK" },
+  { id: "install", label: "Installing" },
+  { id: "track", label: "Instrumenting" },
+  { id: "commit", label: "Committing" },
+  { id: "report", label: "Pushing" },
+];
+
+/** Cloud entry point for `grow init`: plan, install the SDK, instrument, push. */
+async function cloudInit(
+  io: IO,
+  flags: GlobalFlags,
+  env: NodeJS.ProcessEnv,
+  options: RunOptions,
+): Promise<number> {
+  const projectId = requiredEnv(env, "HELIX_PROJECT_ID");
+  const gatewayToken = requiredEnv(env, "HELIX_GATEWAY_TOKEN");
+  const cauldronKey = requiredEnv(env, "HELIX_CAULDRON_KEY");
+  const ingestUrl = requiredEnv(env, "HELIX_CAULDRON_INGEST_URL");
+  const dna = JSON.parse(requiredEnv(env, "HELIX_PRODUCT_DNA")) as {
+    answers?: Record<string, string>;
+  };
+  const answers = dna.answers ?? {};
+  const planTier = env.HELIX_PLAN_TIER?.trim() || "free";
+  const projectName = env.HELIX_PROJECT_NAME?.trim() || "this project";
+  const launch = readOpenCodeLaunch(
+    JSON.parse(requiredEnv(env, "HELIX_OPENCODE_LAUNCH")),
+  );
+  const dir = installRoot(flags.installDir, process.cwd());
+  const spawnCommand = options.spawnCommand ?? defaultSpawn;
+  const lookup = options.lookupBin ?? whichBin;
+  const pkgPath = path.join(dir, "package.json");
+  const pkg = fs.existsSync(pkgPath)
+    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
+    : null;
+  const framework = detectFramework(pkg);
+  const names = envNames(framework);
+  const detection = detectInstrumentation(dir);
+  const mode = detection.providers.length > 0 ? "migrate" : "instrument";
+  const branch =
+    flags.branch?.trim() ||
+    env.HELIX_HEAD_BRANCH?.trim() ||
+    `helix/instrumentation-${projectId.slice(0, 8)}`;
+
+  const view = beginRun(io, {
+    title: `Instrumenting ${projectName}`,
+    steps: CLOUD_INIT_STEPS,
+    json: flags.json,
+    verbose: flags.verbose,
+    tty: io.tty,
+    reporter: options.reporter,
+  });
+  view.redact(gatewayToken);
+  view.redact(cauldronKey);
+  if (env.HELIX_REPO_TOKEN) view.redact(env.HELIX_REPO_TOKEN);
+  if (env.HELIX_RUN_TOKEN) view.redact(env.HELIX_RUN_TOKEN);
+
+  const stop = (step: string, err: unknown): number => {
+    const message = err instanceof Error ? err.message : String(err);
+    view.fail(step, message, errorLog(err));
+    writeCloudResult({ status: "failed", error: message }, env);
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    return 1;
+  };
+
+  try {
+    view.start("check");
+    view.done("check", describeInstrumentation(detection));
+
+    view.start("map");
+    const journey = await readJourney({ cwd: dir, env, spawnCommand });
+    view.done("map");
+
+    let plan: InstrumentationPlan | null = null;
+    const preloaded = env.HELIX_PLAN_JSON?.trim();
+    if (preloaded) {
+      try {
+        const body = JSON.parse(preloaded) as {
+          events?: unknown;
+          funnels?: unknown;
+        };
+        const planned = Array.isArray(body.events)
+          ? body.events
+              .map((item) =>
+                typeof item === "string"
+                  ? item
+                  : (item as { name?: string } | null)?.name,
+              )
+              .filter(
+                (name): name is string =>
+                  typeof name === "string" && name.trim().length > 0,
+              )
+          : [];
+        const funnels = Array.isArray(body.funnels)
+          ? (body.funnels as InstrumentationPlan["funnels"])
+          : [];
+        // The aha card needs funnels, so an events-only plan still plans.
+        if (planned.length > 0 && funnels.length > 0) {
+          plan = {
+            mode,
+            scope: "full",
+            scopeLabel: "Full",
+            planTier,
+            projectId,
+            projectName,
+            summary: "Instrument the plan already uploaded by Grow.",
+            answers,
+            events: planned.map((name) => ({
+              name,
+              route: "",
+              journey: "",
+              why: "",
+            })),
+            funnels,
+          };
+        }
+      } catch {
+        plan = null;
+      }
+    }
+
+    if (plan === null) {
+      view.start("plan");
+      const planResult = await launchOpenCode({
+        cwd: dir,
+        env,
+        model: launch.model,
+        providers: launch.providers,
+        apiKeyEnv: launch.apiKeyEnv,
+        clearEnv: launch.clearEnv,
+        token: gatewayToken,
+        stage: "plan",
+        planFile: PLAN_FILE,
+        prompt: planBrief({
+          mode,
+          scope: "full",
+          answers,
+          journey: journey.brief,
+          planFile: PLAN_FILE,
+          existing: detection,
+        }),
+        spawnCommand,
+      });
+      if (planResult.code !== 0) {
+        throw new LoggedError(`OpenCode exited ${planResult.code}.`, toolLog(planResult));
+      }
+      const planPath = path.join(dir, PLAN_FILE);
+      if (!fs.existsSync(planPath)) {
+        throw new LoggedError(
+          "OpenCode did not write an instrumentation plan.",
+          toolLog(planResult),
+        );
+      }
+      const model = readModelPlan(fs.readFileSync(planPath, "utf8"));
+      plan = completePlan({
+        mode,
+        planTier,
+        projectId,
+        projectName,
+        answers,
+        journey: journey.document,
+        model,
+        existing: detection,
+      });
+      view.done("plan", plan.summary.slice(0, 60));
+    } else {
+      view.skip("plan", "Using the existing Grow plan");
+    }
+
+    if (plan === null) throw new Error("The instrumentation plan is missing.");
+    const finalPlan = plan;
+
+    view.start("sdk");
+    copySdk(dir, options.sdkDir ?? vendorDir());
+    writePackageDependency(dir);
+    writeProjectEnv(dir, cauldronKey, ingestUrl, names);
+    view.done("sdk", frameworkName(framework));
+
+    view.start("install");
+    const install = await selectInstaller(dir, lookup);
+    const installed = await spawnCommand(install.command, install.args, {
+      cwd: dir,
+      env: install.env ? { ...env, ...install.env } : env,
+    });
+    if (installed.code !== 0) {
+      throw new LoggedError(
+        `${install.command} install failed before OpenCode could instrument.`,
+        toolLog(installed),
+      );
+    }
+    view.done("install", install.command);
+
+    view.start("track");
+    const tracked = await launchOpenCode({
+      cwd: dir,
+      env,
+      model: launch.model,
+      providers: launch.providers,
+      apiKeyEnv: launch.apiKeyEnv,
+      clearEnv: launch.clearEnv,
+      token: gatewayToken,
+      stage: "track",
+      prompt: installBrief({
+        mode,
+        framework,
+        ingestUrl,
+        journey: journey.brief,
+        events: finalPlan.events,
+        sdkSpec: SDK_SPEC,
+      }),
+      spawnCommand,
+    });
+    if (tracked.code !== 0) {
+      throw new LoggedError(`OpenCode exited ${tracked.code}.`, toolLog(tracked));
+    }
+    view.done("track");
+
+    view.start("commit");
+    const committed = await commitOnBranch({
+      dir,
+      env,
+      branch,
+      subject: `Instrument ${projectName} with Helix Cauldron`,
+      body: [
+        `Plan: ${finalPlan.summary}`,
+        `Events: ${finalPlan.events.length}`,
+        `Funnels: ${finalPlan.funnels.length}`,
+        `Project: ${projectId}`,
+        "Generated by helix-grow.",
+      ].join("\n"),
+      spawnCommand,
+    });
+    view.done("commit", `${committed.branch} @ ${committed.commit.slice(0, 7)}`);
+
+    view.start("report");
+    const pushed = await spawnCommand(
+      "git",
+      ["push", "origin", `HEAD:refs/heads/${committed.branch}`],
+      { cwd: dir, env },
+    );
+    if (pushed.code !== 0) {
+      throw new LoggedError("Could not push the instrumentation branch.", toolLog(pushed));
+    }
+    const recommended = finalPlan.funnels
+      .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
+      .filter((event): event is string => Boolean(event));
+    const result = {
+      status: "implemented",
+      branch: committed.branch,
+      commit: committed.commit,
+      files: committed.files,
+      summary: finalPlan.summary,
+      plan: {
+        events: finalPlan.events.map((event) => ({ name: event.name })),
+        funnels: finalPlan.funnels,
+        recommended_ahas: recommended,
+      },
+    };
+    writeCloudResult(result, env);
+    view.done("report");
+    emit(
+      io,
+      flags.json,
+      { ok: true, implementation: result },
+      `Instrumentation PR ready on ${committed.branch}.`,
+    );
+    return 0;
+  } catch (err) {
+    return stop("track", err);
+  }
+}
+
 async function commitExperiment(input: {
   dir: string;
   env: NodeJS.ProcessEnv;
