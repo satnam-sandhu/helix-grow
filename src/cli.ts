@@ -1493,6 +1493,9 @@ async function experimentCloud(
     tty: io.tty,
     reporter: options.reporter,
   });
+  view.redact(gatewayToken);
+  if (env.HELIX_REPO_TOKEN) view.redact(env.HELIX_REPO_TOKEN);
+  if (env.HELIX_RUN_TOKEN) view.redact(env.HELIX_RUN_TOKEN);
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
     view.fail(step, message, errorLog(err));
@@ -1651,6 +1654,9 @@ async function experimentFix(
     tty: io.tty,
     reporter: options.reporter,
   });
+  view.redact(gatewayToken);
+  if (env.HELIX_REPO_TOKEN) view.redact(env.HELIX_REPO_TOKEN);
+  if (env.HELIX_RUN_TOKEN) view.redact(env.HELIX_RUN_TOKEN);
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
     view.fail(step, message, errorLog(err));
