@@ -263,6 +263,16 @@ export function installBrief(input: {
             ? "Replace the existing track calls with createClient().track. Use the Rhumb journey map below to choose the user actions. Do not invent product events beyond that list."
             : "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
         ];
+  const identity = [
+    "Link an anonymous visit to the person who signs in: call createClient().identify(userId) once per session where this app already knows the user — the sign-in callback, session provider, or the component that renders a signed-in session.",
+    "Identify on mount of an authenticated shell, not on every render, and not in a loop.",
+    "Use the user id the app already has. Do not invent an identifier, and never pass an email, phone number, display name, or any other personal field as the user id.",
+    input.framework === "next"
+      ? "In Next.js, call identify from a client component after the session resolves."
+      : "Call identify from the client, once the app has loaded and the session is known.",
+    "Reuse the same client instance the track calls use. Do not call createClient a second time.",
+    "If this app has no sign-in, skip identify and leave the instrumentation anonymous.",
+  ];
   const migration = migrate
     ? [
         "This repository already has instrumentation. Replace it with @helix/cauldron; do not leave both SDKs recording the same action.",
@@ -285,6 +295,7 @@ export function installBrief(input: {
     "Do not rename these variables. Do not paste the key or the host into source. Do not write them into .env.example.",
     ...migration,
     ...track,
+    ...identity,
     input.journey,
     `The ingest host for this project is ${input.ingestUrl}.`,
     next,
