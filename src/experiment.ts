@@ -161,3 +161,27 @@ function requiredText(value: unknown, name: string): string {
   }
   return value.trim();
 }
+
+export function fixGapsBrief(input: {
+  prNumber: number;
+  headRef: string;
+  missingPlan: string[];
+  missingCards: string[];
+}): string {
+  const lines = [
+    "You are fixing missing analytics instrumentation on an existing pull request.",
+    `PR #${input.prNumber} targets ${input.headRef}. Add capture calls in the existing code paths.`,
+    "Do not change product behavior. Do not add dependencies. Do not commit; the CLI commits.",
+    "Use the analytics client already used in this repository.",
+  ];
+  if (input.missingPlan.length > 0) {
+    lines.push("", "Plan events to capture:");
+    lines.push(...input.missingPlan.map((event) => `- ${event}`));
+  }
+  if (input.missingCards.length > 0) {
+    lines.push("", "Experiment metric events to capture:");
+    lines.push(...input.missingCards.map((event) => `- ${event}`));
+  }
+  lines.push("", "Keep the diff small and only touch files that need the calls.");
+  return lines.join("\n");
+}

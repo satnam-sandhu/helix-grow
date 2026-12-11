@@ -27,6 +27,7 @@ export type Parsed =
   | { kind: "exp-select"; id: string; flags: GlobalFlags }
   | { kind: "exp-implement"; id?: string; flags: GlobalFlags }
   | { kind: "exp-cloud"; flags: GlobalFlags }
+  | { kind: "exp-fix"; flags: GlobalFlags }
   | { kind: "error"; message: string };
 
 const EMPTY_FLAGS: GlobalFlags = {
@@ -159,7 +160,7 @@ export function parseArgs(argv: string[]): Parsed {
   if (flags.branch !== undefined) {
     const implementing =
       cmd === "implement" ||
-      (cmd === "exp" && (sub === "implement" || sub === "cloud"));
+      (cmd === "exp" && (sub === "implement" || sub === "cloud" || sub === "fix"));
     if (!implementing) {
       return { kind: "error", message: "--branch is only valid with grow exp implement" };
     }
@@ -216,10 +217,11 @@ export function parseArgs(argv: string[]): Parsed {
       if (sub === "select" && extra) return { kind: "exp-select", id: extra, flags };
       if (sub === "implement") return { kind: "exp-implement", id: extra, flags };
       if (sub === "cloud" && !extra) return { kind: "exp-cloud", flags };
+      if (sub === "fix" && !extra) return { kind: "exp-fix", flags };
       return {
         kind: "error",
         message:
-          "Usage: grow exp list | show <id> | select <id> | implement [id] | cloud",
+          "Usage: grow exp list | show <id> | select <id> | implement [id] | cloud | fix",
       };
     default:
       return { kind: "error", message: `Unknown command ${cmd}` };

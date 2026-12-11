@@ -2461,3 +2461,62 @@ test("exp cloud implements a card from the sandbox and writes result.json", asyn
     ),
   );
 });
+
+test("exp fix applies gaps on a stacked branch and writes result.json", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-fix-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const resultFile = path.join(root, "result.json");
+  const spawned = [];
+  const spawnCommand = async (command, args, options) => {
+    spawned.push({ command, args, env: options.env });
+    if (command === "opencode") return { code: 0, stdout: "OPENCODE TRACE hx_run_fix\n" };
+    return { code: 0, stdout: "" };
+  };
+  const git = withGit(spawnCommand);
+  const io = capture();
+  const code = await run(
+    ["exp", "fix", "--install-dir", root, "--json", "--branch", "helix/fix-pr-7"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_GATEWAY_TOKEN: "hx_run_fix",
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_fix",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: ["DEEPSEEK_API_KEY"],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_FIX_GAPS: JSON.stringify({
+          pr_number: 7,
+          head_ref: "feature/x",
+          missing_plan_events: ["checkout"],
+          missing_card_events: ["workspace_created"],
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    },
+  );
+
+  assert.equal(code, 0);
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "implemented");
+  assert.equal(result.branch, "helix/fix-pr-7");
+  assert.equal(result.commit, git.sha);
+  assert.deepEqual(result.events_added, ["checkout", "workspace_created"]);
+  assert.ok(
+    git.calls.some((call) =>
+      call.args.join(" ").startsWith("push origin HEAD:refs/heads/helix/fix-pr-7"),
+    ),
+  );
+  const opencode = spawned.find((item) => item.command === "opencode");
+  assert.ok(opencode);
+  assert.ok(String(opencode.args.at(-1)).includes("checkout"));
+});
