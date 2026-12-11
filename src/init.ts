@@ -271,6 +271,7 @@ export function installBrief(input: {
       ? "In Next.js, call identify from a client component after the session resolves."
       : "Call identify from the client, once the app has loaded and the session is known.",
     "Reuse the same client instance the track calls use. Do not call createClient a second time.",
+    "Event properties carry ids and product facts only — never an email, phone number, name, address, IP, or text a user typed into a field. The SDK drops those keys, but do not write them in the first place.",
     "If this app has no sign-in, skip identify and leave the instrumentation anonymous.",
   ];
   const migration = migrate

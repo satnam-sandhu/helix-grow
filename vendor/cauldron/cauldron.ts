@@ -50,8 +50,74 @@ function anonymousId(supplied?: string): string {
   return newId()
 }
 
+/**
+ * Property keys that carry personal data. Dropped before anything is queued, so
+ * a call site that passes an email or a name cannot leak it to the collector.
+ */
+const PII_KEYS = new Set([
+  "email",
+  "e-mail",
+  "email_address",
+  "phone",
+  "phone_number",
+  "mobile",
+  "name",
+  "first_name",
+  "last_name",
+  "full_name",
+  "display_name",
+  "username",
+  "address",
+  "street",
+  "zip",
+  "postcode",
+  "ip",
+  "ip_address",
+  "password",
+  "token",
+  "secret",
+  "ssn",
+  "dob",
+  "date_of_birth",
+])
+
+const MAX_VALUE_LENGTH = 512
+
+/** Drop personal-data keys and cap runaway values. */
+export function scrubProperties(
+  properties: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(properties)) {
+    if (PII_KEYS.has(key.trim().toLowerCase())) continue
+    if (value === null || value === undefined) continue
+    if (typeof value === "string" && value.length > MAX_VALUE_LENGTH) {
+      out[key] = value.slice(0, MAX_VALUE_LENGTH)
+      continue
+    }
+    out[key] = value
+  }
+  return out
+}
+
+/** A user id is an opaque identifier: never an email, never a phone number. */
+export function scrubUserId(userId: string): string | undefined {
+  const trimmed = userId.trim()
+  if (trimmed.length === 0) return undefined
+  if (trimmed.includes("@")) return undefined
+  if (/^\+?[\d\s().-]{7,}$/.test(trimmed)) return undefined
+  return trimmed.slice(0, 128)
+}
+
 export function collectBody(batch: CollectItem[], sentAt = new Date().toISOString()): CollectBody {
-  return { sent_at: sentAt, batch }
+  const clean = batch.map((item) => ({
+    ...item,
+    user_id: item.user_id === undefined ? undefined : scrubUserId(item.user_id),
+    properties: item.properties === undefined ? undefined : scrubProperties(item.properties),
+    person_properties:
+      item.person_properties === undefined ? undefined : scrubProperties(item.person_properties),
+  }))
+  return { sent_at: sentAt, batch: clean }
 }
 
 export function createClient(options: {
