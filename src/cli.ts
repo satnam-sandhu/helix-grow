@@ -1898,6 +1898,39 @@ async function cloudInit(
   };
 
   try {
+    // A retry should update the existing instrumentation PR, not open another
+    // one. Start from the remote branch when it already exists.
+    const remote = await gitRun(spawnCommand, dir, env, [
+      "ls-remote",
+      "--heads",
+      "origin",
+      `refs/heads/${branch}`,
+    ]);
+    const branchExists =
+      remote.code === 0 && (remote.stdout ?? "").trim().length > 0;
+    if (branchExists) {
+      const fetched = await gitRun(spawnCommand, dir, env, [
+        "fetch",
+        "--depth",
+        "1",
+        "origin",
+        `refs/heads/${branch}`,
+      ]);
+      if (fetched.code !== 0) {
+        throw new LoggedError(`Could not fetch ${branch}.`, toolLog(fetched));
+      }
+      const checkedOut = await gitRun(spawnCommand, dir, env, [
+        "checkout",
+        "--quiet",
+        "-B",
+        branch,
+        "FETCH_HEAD",
+      ]);
+      if (checkedOut.code !== 0) {
+        throw new LoggedError(`Could not check out ${branch}.`, toolLog(checkedOut));
+      }
+    }
+
     view.start("check");
     view.done("check", describeInstrumentation(detection));
 
@@ -2050,6 +2083,44 @@ async function cloudInit(
     view.done("track");
 
     view.start("commit");
+    const pending = await gitRun(spawnCommand, dir, env, ["status", "--porcelain"]);
+    if (pending.code !== 0) {
+      throw new LoggedError("Could not read git status.", toolLog(pending));
+    }
+    if ((pending.stdout ?? "").trim().length === 0 && branchExists) {
+      // The branch already carries this instrumentation. Report the existing
+      // head so the engine reuses the open PR instead of failing the job.
+      const head = await gitRun(spawnCommand, dir, env, ["rev-parse", "HEAD"]);
+      const commit = (head.stdout ?? "").trim();
+      if (head.code !== 0 || commit.length === 0) {
+        throw new LoggedError("Could not read the branch head.", toolLog(head));
+      }
+      view.skip("commit", "Already instrumented");
+      view.skip("report", `Existing ${branch}`);
+      const recommended = finalPlan.funnels
+        .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
+        .filter((event): event is string => Boolean(event));
+      const unchanged = {
+        status: "unchanged",
+        branch,
+        commit,
+        files: [] as string[],
+        summary: finalPlan.summary,
+        plan: {
+          events: finalPlan.events.map((event) => ({ name: event.name })),
+          funnels: finalPlan.funnels,
+          recommended_ahas: recommended,
+        },
+      };
+      writeCloudResult(unchanged, env);
+      emit(
+        io,
+        flags.json,
+        { ok: true, implementation: unchanged },
+        `Instrumentation already present on ${branch}.`,
+      );
+      return 0;
+    }
     const committed = await commitOnBranch({
       dir,
       env,
