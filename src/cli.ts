@@ -1876,9 +1876,27 @@ async function cloudInit(
     env.HELIX_HEAD_BRANCH?.trim() ||
     `helix/instrumentation-${projectId.slice(0, 8)}`;
 
+  const planOnly = flags.planOnly === true;
+  const apply = flags.apply === true;
+  if (planOnly && apply) {
+    throw new Error("--plan-only and --apply cannot be used together.");
+  }
+  if (apply && !env.HELIX_PLAN_JSON?.trim()) {
+    // Apply must implement the plan the founder reviewed, never re-plan.
+    throw new Error("--apply needs the saved plan in HELIX_PLAN_JSON.");
+  }
   const view = beginRun(io, {
     title: `Instrumenting ${projectName}`,
-    steps: CLOUD_INIT_STEPS,
+    steps: planOnly
+      ? CLOUD_INIT_STEPS.filter(
+          (step) =>
+            step.id !== "sdk" &&
+            step.id !== "install" &&
+            step.id !== "track" &&
+            step.id !== "commit" &&
+            step.id !== "report",
+        )
+      : CLOUD_INIT_STEPS,
     json: flags.json,
     verbose: flags.verbose,
     tty: io.tty,
@@ -2037,6 +2055,33 @@ async function cloudInit(
     if (plan === null) throw new Error("The instrumentation plan is missing.");
     const finalPlan = plan;
 
+    if (planOnly) {
+      const recommended = finalPlan.funnels
+        .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
+        .filter((event): event is string => Boolean(event));
+      const planned = {
+        status: "planned",
+        branch: null,
+        commit: null,
+        files: [] as string[],
+        summary: finalPlan.summary,
+        plan: {
+          events: finalPlan.events.map((event) => ({ name: event.name })),
+          funnels: finalPlan.funnels,
+          recommended_ahas: recommended,
+        },
+      };
+      writeCloudResult(planned, env);
+      view.done("plan", finalPlan.summary.slice(0, 60));
+      emit(
+        io,
+        flags.json,
+        { ok: true, plan: planned },
+        "Plan ready. No source files were changed.",
+      );
+      return 0;
+    }
+
     view.start("sdk");
     copySdk(dir, options.sdkDir ?? vendorDir());
     writePackageDependency(dir);
@@ -2106,6 +2151,7 @@ async function cloudInit(
         commit,
         files: [] as string[],
         summary: finalPlan.summary,
+        diff: "",
         plan: {
           events: finalPlan.events.map((event) => ({ name: event.name })),
           funnels: finalPlan.funnels,
@@ -2149,12 +2195,22 @@ async function cloudInit(
     const recommended = finalPlan.funnels
       .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
       .filter((event): event is string => Boolean(event));
+    // The implement step shows this patch before anyone opens the PR.
+    const patch = await gitRun(spawnCommand, dir, env, [
+      "show",
+      "--no-color",
+      "--format=",
+      "--patch",
+      "HEAD",
+    ]);
+    const diff = patch.code === 0 ? (patch.stdout ?? "").slice(0, 180_000) : "";
     const result = {
       status: "implemented",
       branch: committed.branch,
       commit: committed.commit,
       files: committed.files,
       summary: finalPlan.summary,
+      diff,
       plan: {
         events: finalPlan.events.map((event) => ({ name: event.name })),
         funnels: finalPlan.funnels,

@@ -9,6 +9,10 @@ export type GlobalFlags = {
   project?: string;
   branch?: string;
   cloud?: boolean;
+  /** Cloud stage one: plan and upload funnels, change no source files. */
+  planOnly?: boolean;
+  /** Cloud stage two: implement against the plan in HELIX_PLAN_JSON. */
+  apply?: boolean;
 };
 
 export type Parsed =
@@ -82,6 +86,14 @@ export function parseArgs(argv: string[]): Parsed {
       flags.cloud = true;
       continue;
     }
+    if (arg === "--plan-only") {
+      flags.planOnly = true;
+      continue;
+    }
+    if (arg === "--apply") {
+      flags.apply = true;
+      continue;
+    }
     if (arg === "--api-url") {
       flags.apiUrl = takeValue(argv, i, "--api-url");
       i += 1;
@@ -153,6 +165,15 @@ export function parseArgs(argv: string[]): Parsed {
   }
   if (flags.cloud && positionals[0] !== "init") {
     return { kind: "error", message: "--cloud is only valid with grow init" };
+  }
+  if (flags.planOnly && !(positionals[0] === "init" && flags.cloud === true)) {
+    return { kind: "error", message: "--plan-only is only valid with grow init --cloud" };
+  }
+  if (flags.apply && !(positionals[0] === "init" && flags.cloud === true)) {
+    return { kind: "error", message: "--apply is only valid with grow init --cloud" };
+  }
+  if (flags.planOnly && flags.apply) {
+    return { kind: "error", message: "--plan-only and --apply cannot be combined" };
   }
   if (flags.branch !== undefined) {
     if (flags.branch.trim().length === 0) {

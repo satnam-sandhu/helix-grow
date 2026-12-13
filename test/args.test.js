@@ -59,3 +59,25 @@ test("parses --branch only with experiment implement", () => {
   assert.equal(parseArgs(["exp", "list", "--branch", "helix/custom"]).kind, "error");
   assert.equal(parseArgs(["exp", "implement", "A1", "--branch="]).kind, "error");
 });
+
+test("parses the two cloud init stages", () => {
+  const plan = parseArgs(["init", "--cloud", "--plan-only", "--json"]);
+  assert.equal(plan.kind, "init");
+  if (plan.kind === "init") {
+    assert.equal(plan.flags.cloud, true);
+    assert.equal(plan.flags.planOnly, true);
+    assert.equal(plan.flags.apply, undefined);
+  }
+  const apply = parseArgs(["init", "--cloud", "--apply", "--json", "--branch", "helix/instrumentation-1"]);
+  assert.equal(apply.kind, "init");
+  if (apply.kind === "init") {
+    assert.equal(apply.flags.apply, true);
+    assert.equal(apply.flags.branch, "helix/instrumentation-1");
+  }
+});
+
+test("keeps the stage flags inside cloud init", () => {
+  assert.equal(parseArgs(["init", "--plan-only"]).kind, "error");
+  assert.equal(parseArgs(["exp", "cloud", "--apply"]).kind, "error");
+  assert.equal(parseArgs(["init", "--cloud", "--plan-only", "--apply"]).kind, "error");
+});
