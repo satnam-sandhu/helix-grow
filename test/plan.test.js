@@ -340,5 +340,45 @@ test("the plan prompt asks for every journey and a funnel bucket", () => {
   assert.match(prompt, /map missed/);
   assert.match(prompt, /Identify the value events first/);
   assert.match(prompt, /Do not add a funnel for recurrence/);
+  assert.match(prompt, /Never emit a one-step funnel/);
   assert.doesNotMatch(prompt, /retention/);
+});
+
+test("a one-step funnel is dropped instead of failing the whole plan", () => {
+  const oneStep = {
+    bucket: "acquisition",
+    label: "New User Signup",
+    steps: [{ event: "opened_app", label: "Start", role: "entry" }],
+  };
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey,
+    model: { ...model, funnels: [model.funnels[0], oneStep] },
+  });
+  assert.equal(plan.funnels.length, 1);
+  assert.equal(plan.funnels[0].bucket, "activation");
+  assert.match(plan.warnings[0], /acquisition:New User Signup/);
+});
+
+test("a plan with only one-step funnels is rejected with the real reason", () => {
+  const oneStep = {
+    bucket: "acquisition",
+    label: "New User Signup",
+    steps: [{ event: "opened_app", label: "Start", role: "entry" }],
+  };
+  assert.throws(
+    () =>
+      completePlan({
+        planTier: "free",
+        projectId: "proj_1",
+        projectName: "Nitro Stack",
+        answers: {},
+        journey,
+        model: { ...model, funnels: [oneStep] },
+      }),
+    /did not name any valid funnels/,
+  );
 });

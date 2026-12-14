@@ -2065,6 +2065,7 @@ async function cloudInit(
         commit: null,
         files: [] as string[],
         summary: finalPlan.summary,
+        ...(finalPlan.warnings ? { warnings: finalPlan.warnings } : {}),
         plan: {
           events: finalPlan.events.map((event) => ({ name: event.name })),
           funnels: finalPlan.funnels,
@@ -2227,7 +2228,10 @@ async function cloudInit(
     );
     return 0;
   } catch (err) {
-    return stop("track", err);
+    // Plan-only runs do not have a `track` step. Using it here made the TUI
+    // throw "Unknown step track" and hide the real plan error (for example a
+    // one-step funnel), so attach failures to the step that actually exists.
+    return stop(planOnly ? "plan" : "track", err);
   }
 }
 

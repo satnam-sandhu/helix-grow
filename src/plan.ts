@@ -35,6 +35,8 @@ export type InstrumentationPlan = {
   events: PlanEvent[];
   funnels: PlanFunnel[];
   migration?: MigrationPlan;
+  /** Model funnels we dropped because they could not form a real funnel. */
+  warnings?: string[];
 };
 
 export type ModelPlan = {
@@ -154,6 +156,7 @@ export function planBrief(input: {
     "Do not add a funnel for recurrence or post-aha use, such as repeating the core action, tending existing value, one-time setup, or corrections. Those events stay in the event list.",
     "A bucket may be empty. Name at least one funnel.",
     "Each funnel step event is one of the event names in this plan. The first step role is entry, the last is aha (the value event), and every step between them is connecting. Use two to twelve steps.",
+    "Never emit a one-step funnel. The join event is not a funnel by itself: prepend the inbound route(s) that lead to it so the funnel is entry → connecting (when needed) → aha. A one-step funnel is invalid.",
     "",
     "Product DNA",
     dna.length > 0 ? dna : "(no answers)",
@@ -202,7 +205,10 @@ export function completePlan(input: {
         : "OpenCode did not name any events.",
     );
   }
-  const funnels = funnelsFromModel(input.model, new Set(events.map((event) => event.name)));
+  const parsed = funnelsFromModel(
+    input.model,
+    new Set(events.map((event) => event.name)),
+  );
   return {
     mode: input.mode,
     scope,
@@ -218,7 +224,8 @@ export function completePlan(input: {
     summary,
     answers: input.answers,
     events,
-    funnels,
+    funnels: parsed.funnels,
+    ...(parsed.dropped.length > 0 ? { warnings: parsed.dropped } : {}),
     migration: migrationForMode(input.mode, input.model.migration, input.existing),
   };
 }
@@ -441,12 +448,35 @@ function eventMappings(value: unknown): MigrationEventMap[] {
   return out;
 }
 
-function funnelsFromModel(model: ModelPlan, eventNames: Set<string>): PlanFunnel[] {
+function funnelsFromModel(
+  model: ModelPlan,
+  eventNames: Set<string>,
+): { funnels: PlanFunnel[]; dropped: string[] } {
   const raw = Array.isArray(model.funnels) ? model.funnels : [];
   if (raw.length === 0) {
     throw new Error("OpenCode did not name any funnels.");
   }
-  return raw.map((funnel) => parseFunnel(funnel, eventNames));
+  const funnels: PlanFunnel[] = [];
+  const dropped: string[] = [];
+  for (const funnel of raw) {
+    const steps = Array.isArray(funnel?.steps) ? funnel.steps : [];
+    if (steps.length < 2) {
+      // A one-step funnel is the model collapsing the join event into both the
+      // entry and the aha. It cannot become a real funnel, so drop it and keep
+      // the rest of the plan instead of failing the whole run.
+      const bucket = typeof funnel?.bucket === "string" ? funnel.bucket : "unknown";
+      const label = typeof funnel?.label === "string" ? funnel.label : "unnamed";
+      dropped.push(`${bucket}:${label} (${steps.length} step)`);
+      continue;
+    }
+    funnels.push(parseFunnel(funnel, eventNames));
+  }
+  if (funnels.length === 0) {
+    throw new Error(
+      "OpenCode did not name any valid funnels (every funnel had fewer than two steps).",
+    );
+  }
+  return { funnels, dropped };
 }
 
 function approvedFunnels(value: unknown, eventNames: Set<string>): PlanFunnel[] {

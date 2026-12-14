@@ -2805,3 +2805,72 @@ test("init --cloud reuses the existing branch when there is nothing new to commi
     false,
   );
 });
+
+test("init --cloud --plan-only reports the real plan error, not Unknown step track", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-cloud-plan-error-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const resultFile = path.join(root, "result.json");
+  const spawnCommand = async (command) => {
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, ".helix/grow-plan.json"),
+        JSON.stringify({
+          summary: "ShopEasy demo.",
+          ahaEnds: ["/payments"],
+          events: [{ name: "signup", route: "/signup", why: "Sign up." }],
+          funnels: [
+            {
+              bucket: "acquisition",
+              label: "New User Signup",
+              steps: [{ event: "signup", label: "Signup", role: "entry" }],
+            },
+          ],
+        }),
+      );
+      return { code: 0, stdout: "" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  const git = withGit(spawnCommand);
+  const io = capture();
+  const code = await run(
+    ["init", "--cloud", "--plan-only", "--install-dir", root, "--json"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_PROJECT_NAME: "Nitro Stack",
+        HELIX_PLAN_TIER: "pro",
+        HELIX_GATEWAY_TOKEN: "hx_run_init",
+        HELIX_CAULDRON_KEY: "hx_live_testkey",
+        HELIX_CAULDRON_INGEST_URL: "http://ingest.test",
+        HELIX_PRODUCT_DNA: JSON.stringify({
+          complete: true,
+          answers: { product_name: "Nitro" },
+        }),
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_init",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: [],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) =>
+        name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    },
+  );
+
+  assert.notEqual(code, 0);
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.match(result.error, /did not name any valid funnels/);
+  assert.doesNotMatch(result.error, /Unknown step track/);
+});
