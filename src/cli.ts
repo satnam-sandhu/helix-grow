@@ -42,12 +42,14 @@ import {
   type InstrumentationPlan,
 } from "./plan.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
+import { missingPlanEvents } from "./event-coverage.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import {
   ENV_FILE,
   SDK_SPEC,
   copySdk,
+  coverageFixBrief,
   defaultSpawn,
   detectFramework,
   envNames,
@@ -590,6 +592,37 @@ const INIT_STEPS = [
   { id: "first event", label: "Waiting for the first event" },
 ];
 
+async function ensurePlanEventsTracked(input: {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  events: InstrumentationPlan["events"];
+  framework: string;
+  launch: ReturnType<typeof readOpenCodeLaunch>;
+  token: string;
+  spawnCommand: SpawnCommand;
+}): Promise<string[]> {
+  let missing = missingPlanEvents(input.dir, input.events);
+  if (missing.length === 0) return [];
+  const missingEvents = input.events.filter((event) => missing.includes(event.name));
+  const retried = await launchOpenCode({
+    cwd: input.dir,
+    env: input.env,
+    model: input.launch.model,
+    providers: input.launch.providers,
+    apiKeyEnv: input.launch.apiKeyEnv,
+    clearEnv: input.launch.clearEnv,
+    token: input.token,
+    stage: "track",
+    prompt: coverageFixBrief({ framework: input.framework, events: missingEvents }),
+    spawnCommand: input.spawnCommand,
+  });
+  if (retried.code !== 0) {
+    throw new LoggedError(`OpenCode exited ${retried.code}.`, toolLog(retried));
+  }
+  missing = missingPlanEvents(input.dir, input.events);
+  return missing;
+}
+
 async function init(
   io: IO,
   flags: GlobalFlags,
@@ -827,6 +860,20 @@ async function init(
     if (code !== 0) {
       view.fail("track", `OpenCode exited ${code}.`, toolLog(launched));
     } else {
+      const missing = await ensurePlanEventsTracked({
+        dir,
+        env,
+        events: plan.events,
+        framework,
+        launch,
+        token,
+        spawnCommand,
+      });
+      if (missing.length > 0) {
+        throw new LoggedError(
+          `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
+        );
+      }
       remember("track");
       view.done("track");
     }
@@ -2125,6 +2172,20 @@ async function cloudInit(
     });
     if (tracked.code !== 0) {
       throw new LoggedError(`OpenCode exited ${tracked.code}.`, toolLog(tracked));
+    }
+    const missing = await ensurePlanEventsTracked({
+      dir,
+      env,
+      events: finalPlan.events,
+      framework,
+      launch,
+      token: gatewayToken,
+      spawnCommand,
+    });
+    if (missing.length > 0) {
+      throw new LoggedError(
+        `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
+      );
     }
     view.done("track");
 

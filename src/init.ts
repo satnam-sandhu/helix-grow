@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PLAN_FILE, type MigrationPlan, type PlanMode } from "./plan.js";
+import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./plan.js";
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
 
 export const SDK_PACKAGE = "@helix/cauldron";
@@ -363,6 +363,39 @@ export function installBrief(input: {
     `The ingest host for this project is ${input.ingestUrl}.`,
     next,
     "Edit application source and SDK/config files only. Do not create summary, verification, migration, checklist, or architecture markdown/text documents; leave the repository clean of extra notes.",
+    "Leave the change uncommitted.",
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+/**
+ * Remediation prompt after the post-track coverage check found approved plan
+ * events with no real tracking call in source. Reuse the installed SDK and
+ * wrappers; add only the missing calls at their real surfaces.
+ */
+export function coverageFixBrief(input: {
+  framework: string;
+  events: readonly PlanEvent[];
+}): string {
+  const next =
+    input.framework === "next"
+      ? "This is a Next.js app; call tracking from client code where the interaction happens.\n"
+      : "";
+  return [
+    "This repository is already instrumented with @helix/cauldron, but the approved plan events below still have no real tracking call in application source.",
+    "Do not reinstall the SDK, create a second client, or replace existing working calls. Reuse the existing client or tracking wrapper already in this repository.",
+    "For each missing event below, add a real tracking call in application source at the code path where that user action or failure actually happens. Add every listed event; do not stop after the first few.",
+    "Do not only add names to an event mapping file, types file, or document — every listed event must appear in an actual tracking call. Do not invent new event names or rename approved events.",
+    "For attempt/success/failure outcomes: call the attempt before the action starts, the success once on success, and the failure exactly once on every failure path (catch block, promise rejection, validation failure, timeout, provider error, retry exhaustion). Do not count cancellation or abandonment as failure unless code reports an explicit error. Attach action_id or request_id, surface, step when multi-step, error_type or error_code on failure, and duration_ms when available. Never include an email, phone number, name, address, IP, or user-entered text.",
+    "Emit calls once per user action, never in render or loops. Do not put failure events into funnels.",
+    next,
+    "Missing approved events:",
+    ...input.events.map(
+      (event, index) =>
+        `${index + 1}. ${event.name} on ${event.route || "a real user action"}. Journey: ${event.journey}. ${event.why}`,
+    ),
+    "Edit application source only. Do not create summary, verification, migration, checklist, or architecture markdown/text documents.",
     "Leave the change uncommitted.",
   ]
     .filter((line) => line.length > 0)

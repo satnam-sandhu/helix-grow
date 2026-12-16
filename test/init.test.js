@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { installBrief } from "../dist/init.js";
+import { coverageFixBrief, installBrief } from "../dist/init.js";
 
 const events = [
   {
@@ -87,6 +87,25 @@ test("install brief instruments attempt, success and failure outcomes with share
   assert.match(brief, /every approved attempt, success, and failure outcome event/);
   assert.match(brief, /not only in a mapping table/);
   assert.match(brief, /not only in a mapping file or document/);
+  assert.match(brief, /Do not create summary, verification, migration, checklist, or architecture/);
+});
+
+test("coverage remediation brief names only the missing events and reuses the existing client", () => {
+  const brief = coverageFixBrief({
+    framework: "next",
+    events: [
+      {
+        name: "upload_failed",
+        route: "/upload",
+        journey: "upload a file",
+        why: "Failure paired with upload_started.",
+      },
+    ],
+  });
+  assert.match(brief, /already instrumented with @helix\/cauldron/);
+  assert.match(brief, /Do not reinstall the SDK, create a second client/);
+  assert.match(brief, /upload_failed on \/upload/);
+  assert.match(brief, /not only add names to an event mapping file/);
   assert.match(brief, /Do not create summary, verification, migration, checklist, or architecture/);
 });
 

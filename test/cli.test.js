@@ -94,23 +94,38 @@ function planPrompt(args) {
   return String(args?.at(-1) ?? "").includes("grow-plan.json");
 }
 
+function writeTrackingSource(cwd, events) {
+  const names = events
+    .map((event) => (typeof event === "string" ? event : event?.name))
+    .filter((name) => typeof name === "string" && name.trim().length > 0);
+  if (names.length === 0) return;
+  fs.mkdirSync(path.join(cwd, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(cwd, "src", "grow-analytics.ts"),
+    names.map((name) => `trackEvent('${name}', {});`).join("\n") + "\n",
+  );
+}
+
 function writeDraft(cwd, body) {
   const file = path.join(cwd, ".helix", "grow-plan.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(
-    file,
-    JSON.stringify(
-      body ?? {
-        summary: "Seeing the chat answer is the aha.",
-        ahaEnds: ["/chat"],
-        events: [
-          { name: "opened_app", route: "/", why: "The path to the answer starts here." },
-          { name: "saw_answer", route: "/chat", why: "The user sees the chat answer." },
-        ],
-        funnels: [sampleFunnel("opened_app", "saw_answer")],
-      },
+  const draft = body ?? {
+    summary: "Seeing the chat answer is the aha.",
+    ahaEnds: ["/chat"],
+    events: [
+      { name: "opened_app", route: "/", why: "The path to the answer starts here." },
+      { name: "saw_answer", route: "/chat", why: "The user sees the chat answer." },
+    ],
+    funnels: [sampleFunnel("opened_app", "saw_answer")],
+  };
+  fs.writeFileSync(file, JSON.stringify(draft));
+  const names = [
+    ...(draft.events ?? []).map((event) => event?.name),
+    ...(draft.funnels ?? []).flatMap((funnel) =>
+      (funnel?.steps ?? []).map((step) => step?.event),
     ),
-  );
+  ].filter((name) => typeof name === "string" && name.trim().length > 0);
+  writeTrackingSource(cwd, names);
 }
 
 function sampleFunnel(entry, aha, bucket = "activation", label = "Open to answer") {
@@ -632,6 +647,106 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.doesNotMatch(expired[0].href, /hx_run/);
   assert.ok(seen.indexOf(expired[0]) > seen.indexOf(gateways[0]));
   assert.ok(seen.indexOf(expired[1]) > seen.indexOf(gateways[1]));
+});
+
+test("init fails track when approved events have no tracking calls after remediation", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-missing-events-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const trackPrompts = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        fs.rmSync(path.join(options.cwd, "src", "grow-analytics.ts"), { force: true });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackPrompts.push(String(args.at(-1)));
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /did not add tracking calls/);
+  assert.match(body.error, /opened_app/);
+  assert.match(body.error, /saw_answer/);
+  assert.equal(trackPrompts.length, 2);
+  assert.match(trackPrompts[1], /Missing approved events:/);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
+  assert.equal(checkpoint.runs[0].completed.includes("track"), false);
+});
+
+test("init runs one remediation pass for missing approved events", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-fix-events-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const trackPrompts = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        fs.rmSync(path.join(options.cwd, "src", "grow-analytics.ts"), { force: true });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackPrompts.push(String(args.at(-1)));
+        writeTrackingSource(
+          options.cwd,
+          trackPrompts.length === 1 ? ["opened_app"] : ["opened_app", "saw_answer"],
+        );
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join(""));
+  assert.equal(trackPrompts.length, 2);
+  assert.match(trackPrompts[1], /1\. saw_answer on \/chat/);
+  assert.doesNotMatch(trackPrompts[1], /1\. opened_app/);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
+  assert.equal(checkpoint.runs[0].completed.includes("track"), true);
 });
 
 test("init uses the lockfile installer and the bundler's env names", async () => {
@@ -1441,6 +1556,7 @@ test("init resumes a saved plan when the journey is already stored", async () =>
     }),
   );
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "outline", dependencies: { vite: "6.0.0" } }));
+  writeTrackingSource(root, [{ name: "home_viewed" }, { name: "invite_sent" }]);
   const calls = [];
   const spawned = [];
   const questions = [];
@@ -2671,7 +2787,10 @@ test("init --cloud plans and instruments from the sandbox plan", async () => {
   const resultFile = path.join(root, "result.json");
   const spawnCommand = async (command, args, options) => {
     if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
-    if (command === "opencode") return { code: 0, stdout: "OPENCODE TRACE hx_run_init\n" };
+    if (command === "opencode") {
+      writeTrackingSource(options.cwd, ["signup", "workspace_created"]);
+      return { code: 0, stdout: "OPENCODE TRACE hx_run_init\n" };
+    }
     return { code: 0, stdout: "" };
   };
   const git = withGit(spawnCommand);
@@ -2740,9 +2859,12 @@ test("init --cloud reuses the existing branch when there is nothing new to commi
     JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
   );
   const resultFile = path.join(root, "result.json");
-  const spawnCommand = async (command, args) => {
+  const spawnCommand = async (command, args, options) => {
     if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
-    if (command === "opencode") return { code: 0, stdout: "OPENCODE TRACE hx_run_init\n" };
+    if (command === "opencode") {
+      writeTrackingSource(options.cwd, ["signup", "workspace_created"]);
+      return { code: 0, stdout: "OPENCODE TRACE hx_run_init\n" };
+    }
     return { code: 0, stdout: "" };
   };
   const git = withGit(spawnCommand, { clean: true, remoteBranch: true });
