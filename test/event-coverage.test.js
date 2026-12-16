@@ -69,6 +69,25 @@ test("resolves approved events passed through constants or object properties", (
   assert.deepEqual(missing, []);
 });
 
+test("resolves events forwarded through a custom wrapper function", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "src/onboarding.ts"),
+    [
+      "const ONBOARDING_EVENTS = { CHAT_SUBMITTED: 'activation_onboarding_chat_submitted' };",
+      "export function trackOnboardingEvent(event, properties) {",
+      "  trackEvent(event, properties);",
+      "}",
+      "export function submit() { trackOnboardingEvent(ONBOARDING_EVENTS.CHAT_SUBMITTED, {}); }",
+    ].join("\n"),
+  );
+  const missing = missingPlanEvents(root, [
+    { name: "activation_onboarding_chat_submitted" },
+  ]);
+  assert.deepEqual(missing, []);
+});
+
 test("dedupes plan names and keeps plan order", () => {
   const root = temp();
   fs.writeFileSync(path.join(root, "a.js"), "track('b');\n");

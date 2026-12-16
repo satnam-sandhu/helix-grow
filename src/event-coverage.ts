@@ -43,8 +43,15 @@ const MAX_BYTES = 400_000;
 
 // First argument of a tracking call: a literal string, or an identifier chain
 // that is resolved through a constant/object property elsewhere in source.
-const CALL_RE =
-  /(?:\btrackEvent|\btrack|\bcapture)\s*\(\s*(?:(["'`])([^"'`\r\n]+)\1|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))/g;
+const BASE_CALLEES = ["trackEvent", "track", "capture"] as const;
+
+function callPattern(callees: readonly string[]): RegExp {
+  const names = callees.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(
+    `(?:\\b(?:${names.join("|")}))\\s*\\(\\s*(?:(["'\`])([^"'\`\\r\\n]+)\\1|([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*))`,
+    "g",
+  );
+}
 
 /** Return approved event names that have no real tracking call in source. */
 export function missingPlanEvents(
@@ -69,11 +76,13 @@ export function missingPlanEvents(
     if (text) texts.push(stripComments(text));
   }
   const constants = collectConstants(texts, wantedSet);
+  const wrappers = collectWrapperNames(texts);
+  const callRe = callPattern([...BASE_CALLEES, ...wrappers]);
   const found = new Set<string>();
   for (const text of texts) {
-    CALL_RE.lastIndex = 0;
+    callRe.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = CALL_RE.exec(text)) !== null) {
+    while ((match = callRe.exec(text)) !== null) {
       const literal = match[2];
       if (literal) {
         if (wantedSet.has(literal)) found.add(literal);
@@ -86,6 +95,161 @@ export function missingPlanEvents(
     }
   }
   return wanted.filter((name) => !found.has(name));
+}
+
+/**
+ * Functions that forward their first parameter into a tracking call:
+ *   function trackOnboardingEvent(event, properties) { trackEvent(event, properties); }
+ * Calls to that wrapper with a literal or resolved constant count as real
+ * tracking calls too. Resolve wrapper-to-wrapper delegation to a fixed point.
+ */
+function collectWrapperNames(texts: readonly string[]): Set<string> {
+  const definitions: { name: string; params: string[]; body: string }[] = [];
+  for (const text of texts) {
+    for (const def of functionDefinitions(text)) definitions.push(def);
+  }
+  const wrappers = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const callees = [...BASE_CALLEES, ...wrappers];
+    const calleeRe = new RegExp(
+      `(?:\\b(?:${callees.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}))\\s*\\(\\s*([A-Za-z_$][\\w$]*)`,
+    );
+    for (const def of definitions) {
+      if (wrappers.has(def.name)) continue;
+      const match = calleeRe.exec(def.body);
+      if (match && def.params.includes(match[1])) {
+        wrappers.add(def.name);
+        changed = true;
+      }
+    }
+  }
+  return wrappers;
+}
+
+function functionDefinitions(
+  text: string,
+): { name: string; params: string[]; body: string }[] {
+  const out: { name: string; params: string[]; body: string }[] = [];
+  const declRe = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = declRe.exec(text)) !== null) {
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = matchingDelimiter(text, openParen, "(", ")");
+    if (closeParen === null) continue;
+    const openBrace = nextNonSpaceChar(text, closeParen + 1, "{");
+    if (openBrace === null) continue;
+    const closeBrace = matchingDelimiter(text, openBrace, "{", "}");
+    if (closeBrace === null) continue;
+    out.push({
+      name: match[1],
+      params: parseParams(text.slice(openParen + 1, closeParen)),
+      body: text.slice(openBrace, closeBrace + 1),
+    });
+  }
+  const arrowRe =
+    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g;
+  while ((match = arrowRe.exec(text)) !== null) {
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = matchingDelimiter(text, openParen, "(", ")");
+    if (closeParen === null) continue;
+    const rest = text.slice(closeParen + 1);
+    const arrow = /^\s*(?::[^=]+)?=>\s*/.exec(rest);
+    if (!arrow) continue;
+    const openBrace = nextNonSpaceChar(text, closeParen + 1 + arrow[0].length, "{");
+    if (openBrace === null) continue;
+    const closeBrace = matchingDelimiter(text, openBrace, "{", "}");
+    if (closeBrace === null) continue;
+    out.push({
+      name: match[1],
+      params: parseParams(text.slice(openParen + 1, closeParen)),
+      body: text.slice(openBrace, closeBrace + 1),
+    });
+  }
+  return out;
+}
+
+function nextNonSpaceChar(text: string, start: number, wanted: string): number | null {
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (/\s/.test(ch)) continue;
+    if (ch === wanted) return i;
+    if (ch === ";" || ch === "=") return null;
+  }
+  return null;
+}
+
+function parseParams(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let current = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (ch === "\\") {
+        if (i + 1 < text.length) current += text[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(" || ch === "<" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === ">" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current);
+  return parts
+    .map((part) => part.trim().replace(/^\.\.\./, "").split(/[:=?]/)[0]?.trim() ?? "")
+    .filter((part) => /^[A-Za-z_$][\w$]*$/.test(part));
+}
+
+function matchingDelimiter(
+  text: string,
+  open: number,
+  openChar: string,
+  closeChar: string,
+): number | null {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return null;
+}
+
+function matchingBrace(text: string, open: number): number | null {
+  return matchingDelimiter(text, open, "{", "}");
 }
 
 function resolveIdentifier(
