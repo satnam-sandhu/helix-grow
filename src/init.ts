@@ -377,20 +377,29 @@ export function installBrief(input: {
 export function coverageFixBrief(input: {
   framework: string;
   events: readonly PlanEvent[];
+  pass?: number;
+  totalPasses?: number;
 }): string {
   const next =
     input.framework === "next"
       ? "This is a Next.js app; call tracking from client code where the interaction happens.\n"
       : "";
+  const passLine =
+    input.pass && input.totalPasses
+      ? `This is remediation pass ${input.pass} of ${input.totalPasses}.`
+      : "";
+  const count = input.events.length;
   return [
     "This repository is already instrumented with @helix/cauldron, but the approved plan events below still have no real tracking call in application source.",
+    passLine,
     "Do not reinstall the SDK, create a second client, or replace existing working calls. Reuse the existing client or tracking wrapper already in this repository.",
-    "For each missing event below, add a real tracking call in application source at the code path where that user action or failure actually happens. Add every listed event; do not stop after the first few.",
+    `There are ${count} missing approved event${count === 1 ? "" : "s"}. Work through the numbered list below one event at a time, add every one, then re-read this list and verify all ${count} appear in actual tracking calls before you finish. Do not stop after the first few.`,
+    "For each missing event below, find the exact user-action or error surface from its route, journey, and why, edit the file that handles that action or error, and add one real tracking call there using the existing wrapper (trackEvent) or client.track with the exact approved event name.",
     "Do not only add names to an event mapping file, types file, or document — every listed event must appear in an actual tracking call. Do not invent new event names or rename approved events.",
     "For attempt/success/failure outcomes: call the attempt before the action starts, the success once on success, and the failure exactly once on every failure path (catch block, promise rejection, validation failure, timeout, provider error, retry exhaustion). Do not count cancellation or abandonment as failure unless code reports an explicit error. Attach action_id or request_id, surface, step when multi-step, error_type or error_code on failure, and duration_ms when available. Never include an email, phone number, name, address, IP, or user-entered text.",
     "Emit calls once per user action, never in render or loops. Do not put failure events into funnels.",
     next,
-    "Missing approved events:",
+    `Missing approved events (${count}):`,
     ...input.events.map(
       (event, index) =>
         `${index + 1}. ${event.name} on ${event.route || "a real user action"}. Journey: ${event.journey}. ${event.why}`,

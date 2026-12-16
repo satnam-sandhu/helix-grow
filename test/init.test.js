@@ -101,9 +101,14 @@ test("coverage remediation brief names only the missing events and reuses the ex
         why: "Failure paired with upload_started.",
       },
     ],
+    pass: 1,
+    totalPasses: 2,
   });
   assert.match(brief, /already instrumented with @helix\/cauldron/);
+  assert.match(brief, /remediation pass 1 of 2/);
   assert.match(brief, /Do not reinstall the SDK, create a second client/);
+  assert.match(brief, /There are 1 missing approved event/);
+  assert.match(brief, /Work through the numbered list below one event at a time/);
   assert.match(brief, /upload_failed on \/upload/);
   assert.match(brief, /not only add names to an event mapping file/);
   assert.match(brief, /Do not create summary, verification, migration, checklist, or architecture/);

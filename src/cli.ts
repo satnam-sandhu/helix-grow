@@ -592,6 +592,8 @@ const INIT_STEPS = [
   { id: "first event", label: "Waiting for the first event" },
 ];
 
+const MAX_EVENT_REMEDIATION_PASSES = 2;
+
 async function ensurePlanEventsTracked(input: {
   dir: string;
   env: NodeJS.ProcessEnv;
@@ -603,23 +605,30 @@ async function ensurePlanEventsTracked(input: {
 }): Promise<string[]> {
   let missing = missingPlanEvents(input.dir, input.events);
   if (missing.length === 0) return [];
-  const missingEvents = input.events.filter((event) => missing.includes(event.name));
-  const retried = await launchOpenCode({
-    cwd: input.dir,
-    env: input.env,
-    model: input.launch.model,
-    providers: input.launch.providers,
-    apiKeyEnv: input.launch.apiKeyEnv,
-    clearEnv: input.launch.clearEnv,
-    token: input.token,
-    stage: "track",
-    prompt: coverageFixBrief({ framework: input.framework, events: missingEvents }),
-    spawnCommand: input.spawnCommand,
-  });
-  if (retried.code !== 0) {
-    throw new LoggedError(`OpenCode exited ${retried.code}.`, toolLog(retried));
+  for (let pass = 1; pass <= MAX_EVENT_REMEDIATION_PASSES && missing.length > 0; pass += 1) {
+    const missingEvents = input.events.filter((event) => missing.includes(event.name));
+    const retried = await launchOpenCode({
+      cwd: input.dir,
+      env: input.env,
+      model: input.launch.model,
+      providers: input.launch.providers,
+      apiKeyEnv: input.launch.apiKeyEnv,
+      clearEnv: input.launch.clearEnv,
+      token: input.token,
+      stage: "track",
+      prompt: coverageFixBrief({
+        framework: input.framework,
+        events: missingEvents,
+        pass,
+        totalPasses: MAX_EVENT_REMEDIATION_PASSES,
+      }),
+      spawnCommand: input.spawnCommand,
+    });
+    if (retried.code !== 0) {
+      throw new LoggedError(`OpenCode exited ${retried.code}.`, toolLog(retried));
+    }
+    missing = missingPlanEvents(input.dir, input.events);
   }
-  missing = missingPlanEvents(input.dir, input.events);
   return missing;
 }
 

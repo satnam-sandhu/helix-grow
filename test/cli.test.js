@@ -693,8 +693,9 @@ test("init fails track when approved events have no tracking calls after remedia
   assert.match(body.error, /did not add tracking calls/);
   assert.match(body.error, /opened_app/);
   assert.match(body.error, /saw_answer/);
-  assert.equal(trackPrompts.length, 2);
-  assert.match(trackPrompts[1], /Missing approved events:/);
+  assert.equal(trackPrompts.length, 3);
+  assert.match(trackPrompts[1], /remediation pass 1 of 2/);
+  assert.match(trackPrompts[2], /remediation pass 2 of 2/);
   const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
   assert.equal(checkpoint.runs[0].completed.includes("track"), false);
 });
@@ -745,6 +746,57 @@ test("init runs one remediation pass for missing approved events", async () => {
   assert.equal(trackPrompts.length, 2);
   assert.match(trackPrompts[1], /1\. saw_answer on \/chat/);
   assert.doesNotMatch(trackPrompts[1], /1\. opened_app/);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
+  assert.equal(checkpoint.runs[0].completed.includes("track"), true);
+});
+
+test("init uses the second remediation pass when one pass is not enough", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-fix-events-twice-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const trackPrompts = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        fs.rmSync(path.join(options.cwd, "src", "grow-analytics.ts"), { force: true });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackPrompts.push(String(args.at(-1)));
+        writeTrackingSource(
+          options.cwd,
+          trackPrompts.length < 3 ? ["opened_app"] : ["opened_app", "saw_answer"],
+        );
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join(""));
+  assert.equal(trackPrompts.length, 3);
+  assert.match(trackPrompts[1], /remediation pass 1 of 2/);
+  assert.match(trackPrompts[2], /remediation pass 2 of 2/);
+  assert.match(trackPrompts[2], /1\. saw_answer on \/chat/);
   const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
   assert.equal(checkpoint.runs[0].completed.includes("track"), true);
 });
