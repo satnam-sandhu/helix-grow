@@ -867,7 +867,8 @@ async function init(
     });
     code = launched.code;
     if (code !== 0) {
-      view.fail("track", `OpenCode exited ${code}.`, toolLog(launched));
+      failure = new LoggedError(`OpenCode exited ${code}.`, toolLog(launched));
+      view.fail("track", failure.message, failure.log);
     } else {
       const missing = await ensurePlanEventsTracked({
         dir,
@@ -904,7 +905,7 @@ async function init(
   if (failure || expireError) {
     const message = [failure?.message, expireError].filter((part): part is string => Boolean(part)).join(" ");
     if (flags.json) emit(io, true, { ok: false, error: message }, message);
-    return 1;
+    return code !== 0 ? code : 1;
   }
   const ingest =
     code === 0
