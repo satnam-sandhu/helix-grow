@@ -103,6 +103,7 @@ export function planBrief(input: {
           "Scope is existing instrumentation only.",
           "Do not plan new instrumentation, a migration, or gap filling. Do not mention @helix/cauldron.",
           "Use only event names the existing instrumentation already sends. Do not invent an event.",
+          "If the existing instrumentation already has attempt, success, or failure events for an action, keep their existing names in the events list. Do not invent new failure or attempt events.",
           "Decide which journey ends are the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
           "A journey is one inbound path to an end.",
           "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
@@ -114,6 +115,16 @@ export function planBrief(input: {
           "A journey is one inbound path to an end.",
           "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
           "Include journeys after the aha moment, such as monitoring and configuration.",
+        ];
+  const outcomes =
+    input.mode === "funnels-only"
+      ? []
+      : [
+          "Plan outcome and error tracking for every user action or surface that can fail, not only happy paths. For each such action plan a matched attempt event (before it starts, or reuse the existing entry event when the action starts there), a terminal success event (reuse the existing product event when one exists), and a terminal failure event for each error path.",
+          "Name failure and attempt events specifically after the action and surface, for example upload_started and upload_failed while reusing an existing upload_completed as the success event. Never use a generic error or failure event name shared by unrelated surfaces.",
+          "Treat failure paths in the source as first-class events: thrown errors and catch blocks, promise rejections, validation failures, timeouts, provider or upstream errors, retry exhaustion, and user-visible failures. Add a failure event where the code can fail but nothing tracks that outcome.",
+          "Failure and attempt events stay in the events list even when they are not funnel steps; do not force failure or attempt events into a funnel unless they are actual steps in the user journey. In each failure event's why, say what failed and which attempt and success event it pairs with.",
+          "Keep the success event and the failure event correlated to the same action with shared properties when you instrument them (action_id or request_id, surface, step when multi-step, error_type or error_code on failure).",
         ];
   const mode =
     input.mode === "migrate"
@@ -143,6 +154,7 @@ export function planBrief(input: {
     'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"..."}],"funnels":[{"bucket":"activation","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry"},{"event":"snake_name","label":"...","role":"connecting"},{"event":"snake_name","label":"...","role":"aha"}]}]}',
     "ahaEnds are the routes that deliver the aha moment's value events. The aha moment may be a loop of several value events; name every such route, not just one. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
     ...mode,
+    ...outcomes,
     "The Rhumb map is a head start. Cover every route it lists so you do not re-read those files.",
     "Also read the source for journeys the map does not contain, including journeys after the aha moment.",
     "When the map is empty or Rhumb failed, read the source and name the real user actions.",

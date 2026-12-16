@@ -67,3 +67,53 @@ test("install brief names the published spec when one is pinned", () => {
   assert.match(brief, /depends on @helix\/cauldron at @helix\/cauldron@0\.2\.0/);
   assert.doesNotMatch(brief, /already on disk/);
 });
+
+test("install brief instruments attempt, success and failure outcomes with shared properties", () => {
+  const brief = installBrief({
+    framework: "vite",
+    ingestUrl: "https://cauldron.test",
+    journey: "",
+    events,
+  });
+  assert.match(brief, /Instrument failure and outcome paths/);
+  assert.match(brief, /matched attempt, success, and failure events/);
+  assert.match(brief, /promise rejections/);
+  assert.match(brief, /retry exhaustion/);
+  assert.match(brief, /action_id or request_id/);
+  assert.match(brief, /error_type or error_code/);
+  assert.match(brief, /duration_ms/);
+  assert.match(brief, /cancellation or abandonment/);
+  assert.match(brief, /never in render or loops/);
+  assert.match(brief, /every approved attempt, success, and failure outcome event/);
+  assert.match(brief, /not only in a mapping table/);
+  assert.match(brief, /not only in a mapping file or document/);
+  assert.match(brief, /Do not create summary, verification, migration, checklist, or architecture/);
+});
+
+test("migration install brief adds approved events that are not tracked yet", () => {
+  const brief = installBrief({
+    mode: "migrate",
+    framework: "next",
+    ingestUrl: "https://cauldron.test",
+    journey: "",
+    events: [
+      ...events,
+      {
+        name: "upload_started",
+        route: "/upload",
+        journey: "upload a file",
+        why: "Attempt paired with upload_failed.",
+      },
+      {
+        name: "upload_failed",
+        route: "/upload",
+        journey: "upload a file",
+        why: "Failure paired with upload_started.",
+      },
+    ],
+    sdkSpec: "@helix/cauldron@0.2.0",
+  });
+  assert.match(brief, /Add one createClient\(\)\.track call for every approved event in this list that the repository does not track yet/);
+  assert.match(brief, /upload_failed/);
+  assert.match(brief, /code path has no track call yet/);
+});

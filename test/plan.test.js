@@ -344,6 +344,37 @@ test("the plan prompt asks for every journey and a funnel bucket", () => {
   assert.doesNotMatch(prompt, /retention/);
 });
 
+test("the plan prompt asks for attempt, success and failure outcomes on every failing surface", () => {
+  const prompt = planBrief({
+    mode: "instrument",
+    scope: "full",
+    answers: { aha_moment: "sees the chat answer" },
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+  });
+  assert.match(prompt, /every user action or surface that can fail/);
+  assert.match(prompt, /matched attempt event/);
+  assert.match(prompt, /terminal failure event/);
+  assert.match(prompt, /upload_started and upload_failed/);
+  assert.match(prompt, /catch blocks/);
+  assert.match(prompt, /retry exhaustion/);
+  assert.match(prompt, /not funnel steps/);
+  assert.match(prompt, /action_id or request_id/);
+});
+
+test("funnels-only plan prompt does not invent failure events", () => {
+  const prompt = planBrief({
+    mode: "funnels-only",
+    scope: "full",
+    answers: { aha_moment: "sees the chat answer" },
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+    existing: { providers: [{ id: "posthog", name: "PostHog", evidence: ["posthog.capture"] }], cauldron: false },
+  });
+  assert.match(prompt, /Do not invent new failure or attempt events/);
+  assert.doesNotMatch(prompt, /upload_started and upload_failed/);
+});
+
 test("a one-step funnel is dropped instead of failing the whole plan", () => {
   const oneStep = {
     bucket: "acquisition",

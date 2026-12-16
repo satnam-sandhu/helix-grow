@@ -305,8 +305,8 @@ export function installBrief(input: {
     events.length > 0
       ? [
           migrate
-            ? "Replace each existing track call with one createClient().track call. Keep existing event names where they map cleanly. Do not invent events beyond this list."
-            : "Add one createClient().track call for each approved event. Do not invent events beyond this list.",
+            ? "Replace each existing track call with one createClient().track call. Keep existing event names where they map cleanly. Add one createClient().track call for every approved event in this list that the repository does not track yet, including every approved attempt, success, and failure outcome event. Replacing the old SDK alone is not enough: work through the approved list and add each missing call at its real user-action or error surface. Before you finish, verify every approved event name appears in an actual track call in source, not only in a mapping file or document. Do not invent events beyond this list."
+            : "Add one createClient().track call for each approved event, including every approved attempt, success, and failure outcome event. Work through the approved list and add each call at its real user-action or error surface. Before you finish, verify every approved event name appears in an actual track call in source, not only in a mapping file or document. Do not invent events beyond this list.",
           ...events.map(
             (event, index) =>
               `${index + 1}. ${event.name} on ${event.route || "a real user action"}. Journey: ${event.journey}. ${event.why}`,
@@ -317,6 +317,13 @@ export function installBrief(input: {
             ? "Replace the existing track calls with createClient().track. Use the Rhumb journey map below to choose the user actions. Do not invent product events beyond that list."
             : "Add one createClient().track call. Use the Rhumb journey map below to choose the user action. Do not invent product events beyond that one.",
         ];
+  const outcomes = [
+    "Instrument failure and outcome paths, not only happy paths. For every approved event that starts an action or surface which can fail, wire the matched attempt, success, and failure events: call the attempt/started track before the action begins, call the success track once when it succeeds (reuse an existing success event when the plan names one), and call the failure track exactly once on every failure path (thrown errors and catch blocks, promise rejections, validation failures, timeouts, provider or upstream errors, retry exhaustion).",
+    "Use the approved event names from the plan for these outcomes. Never invent generic error event names or rename approved events. If a failure path has an approved surface-specific failure event, emit it there; do not collapse unrelated surfaces into one failure call. If the plan lists an attempt, success, or failure event for a surface and that code path has no track call yet, add the call at that surface instead of only replacing existing happy-path calls. Every approved attempt and failure event must end up as a real track call in source code, not only in a mapping table.",
+    "Attach the same correlation properties to the attempt, success, and failure calls: action_id or request_id, surface, and step when the flow has multiple steps, plus error_type or error_code on failure and duration_ms when available. Never include an email, phone number, name, address, IP, or text a user typed.",
+    "Do not count user cancellation or abandonment as a failure unless the code reports an explicit error. Keep retries paired to the same action_id and include retry_count when known; do not emit duplicate failure calls for one attempt.",
+    "Emit these calls once per user action, never in render or loops. Do not put failure events into funnels; funnels keep their approved steps.",
+  ];
   const identity = [
     "Link an anonymous visit to the person who signs in: call createClient().identify(userId) once per session where this app already knows the user — the sign-in callback, session provider, or the component that renders a signed-in session.",
     "Identify on mount of an authenticated shell, not on every render, and not in a loop.",
@@ -350,10 +357,12 @@ export function installBrief(input: {
     "Do not rename these variables. Do not paste the key or the host into source. Do not write them into .env.example.",
     ...migration,
     ...track,
+    ...outcomes,
     ...identity,
     input.journey,
     `The ingest host for this project is ${input.ingestUrl}.`,
     next,
+    "Edit application source and SDK/config files only. Do not create summary, verification, migration, checklist, or architecture markdown/text documents; leave the repository clean of extra notes.",
     "Leave the change uncommitted.",
   ]
     .filter((line) => line.length > 0)
