@@ -76,8 +76,21 @@ test("parses the two cloud init stages", () => {
   }
 });
 
-test("keeps the stage flags inside cloud init", () => {
-  assert.equal(parseArgs(["init", "--plan-only"]).kind, "error");
+test("allows plan-only and apply on local init and keeps them inside init", () => {
+  const plan = parseArgs(["init", "--plan-only", "--json"]);
+  assert.equal(plan.kind, "init");
+  if (plan.kind === "init") {
+    assert.equal(plan.flags.planOnly, true);
+    assert.equal(plan.flags.cloud, undefined);
+  }
+  const apply = parseArgs(["init", "--apply", "--project", "proj_2"]);
+  assert.equal(apply.kind, "init");
+  if (apply.kind === "init") {
+    assert.equal(apply.flags.apply, true);
+    assert.equal(apply.flags.project, "proj_2");
+  }
   assert.equal(parseArgs(["exp", "cloud", "--apply"]).kind, "error");
+  assert.equal(parseArgs(["whoami", "--plan-only"]).kind, "error");
+  assert.equal(parseArgs(["init", "--plan-only", "--apply"]).kind, "error");
   assert.equal(parseArgs(["init", "--cloud", "--plan-only", "--apply"]).kind, "error");
 });

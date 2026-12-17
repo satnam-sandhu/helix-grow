@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { eventActionBase } from "./event-batches.js";
 import type { InstrumentationPlan, PlanEvent } from "./plan.js";
+export { planRevisionBrief } from "./plan.js";
 import type { Policy } from "./policy.js";
 
 const PLAN_MODES = ["instrument", "migrate", "funnels-only"] as const;

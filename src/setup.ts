@@ -13,6 +13,8 @@ import {
   PLAN_FILE,
   completePlan,
   planBrief,
+  planHashForBody,
+  planRevisionBrief,
   planScope,
   readApprovedPlan,
   readModelPlan,
@@ -20,8 +22,14 @@ import {
   writePlan,
   type InstrumentationPlan,
   type ModelPlan,
+  type PlanBriefInput,
   type PlanMode,
+  type PlanPolicyRef,
+  type PlanRouteMeta,
 } from "./plan.js";
+import { criticScorePlan, validatePlan } from "./plan-validate.js";
+import { resolvePolicy, routePolicy, type Policy, type PolicySignals } from "./policy.js";
+import { scanRepoEvidence, type RepoEvidence } from "./repo-scan.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import { findProject, type ProjectMatch, type WhoAmI } from "./session.js";
 import { LoggedError, beginRun, toolLog, type RunReporter } from "./tui.js";
@@ -53,6 +61,14 @@ export async function prepareSetup(input: {
   reporter?: RunReporter;
 }): Promise<Prepared | { exitCode: number }> {
   const quiet = input.flags.json;
+  const hintedDir = installRoot(input.flags.installDir, input.cwd);
+  if (input.flags.apply && !fs.existsSync(path.join(hintedDir, PLAN_FILE))) {
+    return stop(
+      input.io,
+      quiet,
+      `No approved plan found in ${hintedDir}. Run grow init --plan-only first.`,
+    );
+  }
   const me = await input.client.whoami();
   const ready = readyProjects(me);
   if (ready.length === 0) {
@@ -62,7 +78,6 @@ export async function prepareSetup(input: {
       "No project has Product DNA complete. Finish Product DNA in Helix, then run grow init again.",
     );
   }
-  const hintedDir = installRoot(input.flags.installDir, input.cwd);
   const requested = input.flags.project?.trim();
   if (requested) {
     const known = findProject(me, requested);
@@ -130,7 +145,23 @@ export async function prepareSetup(input: {
   }
 
   const saved = readApprovedPlan(dir);
-  if (saved && saved.projectId === selected.project.id) {
+  if (input.flags.apply) {
+    const gateError = applyGateError(dir, saved, selected.project.id);
+    if (gateError) return stop(input.io, quiet, gateError);
+  }
+  if (saved && saved.projectId === selected.project.id && !input.flags.apply && !input.flags.planOnly) {
+    const resumed = await resumePlan({
+      io: input.io,
+      quiet,
+      client,
+      dir,
+      projectId: selected.project.id,
+      plan: saved,
+      reporter: input.reporter,
+    });
+    return { dir, config, client, ...resumed };
+  }
+  if (saved && saved.projectId === selected.project.id && input.flags.apply) {
     const resumed = await resumePlan({
       io: input.io,
       quiet,
@@ -151,11 +182,14 @@ export async function prepareSetup(input: {
   const planTier = typeof dna.plan_tier === "string" ? dna.plan_tier : selected.org.planTier;
   const instrumentation = detectInstrumentation(dir);
   let mode: PlanMode = "instrument";
+  let existingChoice: "migrate" | "keep" | null = null;
   if (instrumentation.providers.length > 0) {
     if (!quiet) {
       input.io.stdout(`Existing instrumentation detected.\n${describeInstrumentation(instrumentation)}\n\n`);
     }
-    mode = (await chooseMigration(input.io, input.flags, instrumentation)) ? "migrate" : "funnels-only";
+    const migrate = await chooseMigration(input.io, input.flags, instrumentation);
+    existingChoice = migrate ? "migrate" : "keep";
+    mode = migrate ? "migrate" : "funnels-only";
   }
   const view = beginRun(input.io, {
     title: "Planning",
@@ -189,29 +223,122 @@ export async function prepareSetup(input: {
   view.start("draft");
   let plan: InstrumentationPlan;
   try {
-    const model = await draftPlan({
-      client,
-      projectId: selected.project.id,
-      dir,
-      env: input.env,
-      spawnCommand: input.spawnCommand,
-      scope: planScope(planTier),
+    const evidence = scanRepoEvidence(dir);
+    const policy = resolvePolicy(dir);
+    const journeyAvailable = journeyMapAvailable(journey.document);
+    const sourceReadable =
+      fs.existsSync(path.join(dir, "package.json")) ||
+      evidence.filesScanned > 0 ||
+      journeyAvailable;
+    const signals: PolicySignals = {
+      hasExistingInstrumentation: instrumentation.providers.length > 0,
+      sourceReadable,
+      journeyMapAvailable: journeyAvailable,
+      wouldInventRequirements: !sourceReadable && !journeyAvailable,
+      userMigratesExisting: existingChoice === "migrate",
+      userKeepsExistingInstrumentation: existingChoice === "keep",
+    };
+    const decision = routePolicy(signals, policy);
+    const mappedMode = modeForPlaybook(decision.playbook);
+    if (mappedMode) mode = mappedMode;
+    const policyRef: PlanPolicyRef = {
+      name: policy.metadata.files.length > 0 ? "overlay" : "default",
+      version: policy.version,
+    };
+    const routeMeta: PlanRouteMeta = {
+      signals,
+      playbook: decision.playbook,
+      ...(decision.vagueness !== undefined ? { vagueness: decision.vagueness } : {}),
+      ...(decision.why !== undefined ? { why: decision.why } : {}),
+      ruleId: decision.ruleId,
+    };
+    const existingEventNames =
+      mode === "funnels-only" ? existingNamesFromEvidence(evidence) : undefined;
+    const briefInput: PlanBriefInput = {
       mode,
+      scope: planScope(planTier),
       existing: instrumentation,
       answers,
       journey: journey.brief,
-      redact: (token) => view.redact(token),
-    });
-    plan = completePlan({
-      mode,
-      planTier,
-      projectId: selected.project.id,
-      projectName: selected.project.name,
-      answers,
-      journey: journey.document,
-      model,
-      existing: instrumentation,
-    });
+      planFile: PLAN_FILE,
+      evidence,
+      playbook: playbookText(policy, decision.playbook),
+    };
+    // Strict critic blocking is a plan-mode gate (--plan-only and --apply).
+    // Normal interactive init still records critic metadata and proceeds when
+    // hard validation passes, preserving the existing no-approval-prompt UX.
+    const strictCritic = input.flags.planOnly === true;
+    const criticEnabled = policy.gates.critic.enabled !== false;
+    const minScore = policy.gates.critic.minScore;
+    const maxRevisions = Math.max(0, Math.floor(policy.gates.critic.maxRevisions ?? 1));
+    let prompt = planBrief(briefInput);
+    let revisionCount = 0;
+    while (true) {
+      const model = await draftPlan({
+        client,
+        projectId: selected.project.id,
+        dir,
+        env: input.env,
+        spawnCommand: input.spawnCommand,
+        prompt,
+        redact: (token) => view.redact(token),
+      });
+      let candidate: InstrumentationPlan | null = null;
+      let errors: string[] = [];
+      try {
+        candidate = completePlan({
+          mode,
+          planTier,
+          projectId: selected.project.id,
+          projectName: selected.project.name,
+          answers,
+          journey: journey.document,
+          model,
+          existing: instrumentation,
+          planVersion: 2,
+          policy: policyRef,
+          route: routeMeta,
+        });
+        const validation = validatePlan(candidate, { dir, existingEventNames });
+        if (!validation.ok) errors = validation.errors;
+      } catch (err) {
+        errors = [err instanceof Error ? err.message : String(err)];
+      }
+      if (candidate && errors.length === 0) {
+        const critic = criticScorePlan(candidate, { minScore });
+        candidate.critic = critic;
+        const failsGate = strictCritic && criticEnabled && !critic.passed;
+        if (!failsGate) {
+          plan = candidate;
+          break;
+        }
+        errors =
+          critic.findings.length > 0
+            ? critic.findings.map((finding) => `Critic: ${finding}`)
+            : [`Critic score ${critic.score} is below ${minScore}.`];
+      }
+      if (revisionCount >= maxRevisions) {
+        if (candidate && errors.some((error) => error.startsWith("Critic:"))) {
+          const findings = candidate.critic?.findings ?? errors;
+          throw new Error(
+            `Plan did not pass the critic gate (score ${candidate.critic?.score ?? 0} < ${minScore}): ${findings.join("; ")}`,
+          );
+        }
+        const suffix =
+          revisionCount > 0
+            ? ` after ${revisionCount} revision${revisionCount === 1 ? "" : "s"}`
+            : "";
+        throw new Error(`Plan validation failed${suffix}: ${errors.join("; ")}`);
+      }
+      revisionCount += 1;
+      prompt = planRevisionBrief({
+        ...briefInput,
+        errors,
+        previous: JSON.stringify(candidate ?? model, null, 2),
+        revision: revisionCount,
+        maxRevisions,
+      });
+    }
   } catch (err) {
     const failure = describe(err);
     view.fail("draft", failure.message, failure.log);
@@ -223,7 +350,13 @@ export async function prepareSetup(input: {
   writePlan(dir, plan);
   const completed: InstrumentStep[] = ["plan"];
   const trackedEvents: string[] = [];
-  saveInstrumentation(dir, { projectId: selected.project.id, completed, journey, trackedEvents });
+  saveInstrumentation(dir, {
+    projectId: selected.project.id,
+    completed,
+    journey,
+    trackedEvents,
+    planHash: plan.planHash ?? null,
+  });
   return { dir, config, client, plan, journey, completed, trackedEvents, resumed: false };
 }
 
@@ -275,7 +408,13 @@ async function resumePlan(input: {
     journey = await loadStoredJourney(input.client, input.projectId);
     if (journey && !completed.includes("journey")) completed = [...completed, "journey"];
   }
-  saveInstrumentation(input.dir, { projectId: input.projectId, completed, journey, trackedEvents });
+  saveInstrumentation(input.dir, {
+    projectId: input.projectId,
+    completed,
+    journey,
+    trackedEvents,
+    planHash: input.plan.planHash ?? null,
+  });
   if (!input.quiet) {
     input.io.stdout(`Resuming the approved plan for ${input.plan.projectName} in ${input.dir}.\n`);
   }
@@ -315,11 +454,7 @@ async function draftPlan(input: {
   dir: string;
   env: NodeJS.ProcessEnv;
   spawnCommand?: SpawnCommand;
-  scope: "core" | "full";
-  mode: PlanMode;
-  existing: InstrumentationDetection;
-  answers: Record<string, string>;
-  journey: string;
+  prompt: string;
   redact: (token: string) => void;
 }): Promise<ModelPlan> {
   const gateway = asRecord(
@@ -341,14 +476,7 @@ async function draftPlan(input: {
       token,
       stage: "plan",
       planFile: PLAN_FILE,
-      prompt: planBrief({
-        mode: input.mode,
-        scope: input.scope,
-        existing: input.existing,
-        answers: input.answers,
-        journey: input.journey,
-        planFile: PLAN_FILE,
-      }),
+      prompt: input.prompt,
       spawnCommand: input.spawnCommand,
     });
   } finally {
@@ -364,6 +492,88 @@ async function draftPlan(input: {
     throw new LoggedError("OpenCode did not write an instrumentation plan.", toolLog(result));
   }
   return readModelPlan(fs.readFileSync(file, "utf8"));
+}
+
+
+function modeForPlaybook(playbook: string): PlanMode | null {
+  if (playbook === "funnels-only") return "funnels-only";
+  if (playbook === "migration") return "migrate";
+  if (playbook === "instrumentation") return "instrument";
+  return null;
+}
+
+function playbookText(policy: Policy, playbook: string): string {
+  const entry = policy.playbooks[playbook];
+  if (!entry) return playbook;
+  const prompt = entry.prompt?.trim();
+  return prompt ? `${entry.label}: ${prompt}` : entry.label;
+}
+
+function existingNamesFromEvidence(evidence: RepoEvidence): string[] {
+  return [...new Set(evidence.existingCalls.map((call) => call.name).filter(Boolean))];
+}
+
+function journeyMapAvailable(document: unknown): boolean {
+  if (!document || typeof document !== "object") return false;
+  const projects = (document as { projects?: unknown }).projects;
+  if (!Array.isArray(projects)) return false;
+  return projects.some((project) => {
+    if (!project || typeof project !== "object") return false;
+    const ends = (project as { ends?: unknown }).ends;
+    return Boolean(ends && typeof ends === "object" && Object.keys(ends as Record<string, unknown>).length > 0);
+  });
+}
+
+/** Gate for local --apply: only an approved, hash-valid, critic-passed plan may run. */
+function applyGateError(
+  dir: string,
+  plan: InstrumentationPlan | null,
+  projectId: string,
+): string | null {
+  const file = path.join(dir, PLAN_FILE);
+  if (!fs.existsSync(file)) {
+    return `No approved plan found in ${dir}. Run grow init --plan-only first.`;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return "The approved plan file is not valid JSON. Run grow init --plan-only first.";
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return "The approved plan file is not valid JSON. Run grow init --plan-only first.";
+  }
+  const raw = parsed as Record<string, unknown>;
+  if (raw.approved !== true) {
+    return "The saved plan is not approved. Run grow init --plan-only first.";
+  }
+  if (typeof raw.planHash !== "string" || raw.planHash.length === 0) {
+    return "The approved plan has no planHash. Run grow init --plan-only first.";
+  }
+  if (planHashForBody(raw) !== raw.planHash) {
+    return "The approved plan hash does not match its contents. The plan was modified after approval.";
+  }
+  if (!plan) {
+    return "The saved plan is not a valid approved plan. Run grow init --plan-only first.";
+  }
+  if (plan.projectId !== projectId) {
+    return `The saved plan belongs to project ${plan.projectId}, not ${projectId}.`;
+  }
+  if (plan.planHash !== raw.planHash) {
+    return "The approved plan hash is invalid. Run grow init --plan-only first.";
+  }
+  const checkpoint = readInstrumentation(dir, projectId);
+  if (checkpoint?.planHash && checkpoint.planHash !== plan.planHash) {
+    return "The saved checkpoint planHash does not match the approved plan. Run grow init --plan-only first.";
+  }
+  if (!plan.critic || plan.critic.passed !== true) {
+    return "The approved plan has no passing critic score. Run grow init --plan-only to produce a reviewed plan.";
+  }
+  const validation = validatePlan(plan);
+  if (!validation.ok) {
+    return `The approved plan is invalid: ${validation.errors.join("; ")}`;
+  }
+  return null;
 }
 
 function describe(err: unknown): { message: string; log?: string } {

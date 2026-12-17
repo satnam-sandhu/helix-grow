@@ -9,9 +9,9 @@ export type GlobalFlags = {
   project?: string;
   branch?: string;
   cloud?: boolean;
-  /** Cloud stage one: plan and upload funnels, change no source files. */
+  /** Stage one: draft, validate, critique, and save the plan; change no source files. */
   planOnly?: boolean;
-  /** Cloud stage two: implement against the plan in HELIX_PLAN_JSON. */
+  /** Stage two: implement against the existing approved plan (local or HELIX_PLAN_JSON cloud). */
   apply?: boolean;
 };
 
@@ -167,11 +167,11 @@ export function parseArgs(argv: string[]): Parsed {
   if (flags.cloud && positionals[0] !== "init") {
     return { kind: "error", message: "--cloud is only valid with grow init" };
   }
-  if (flags.planOnly && !(positionals[0] === "init" && flags.cloud === true)) {
-    return { kind: "error", message: "--plan-only is only valid with grow init --cloud" };
+  if (flags.planOnly && positionals[0] !== "init") {
+    return { kind: "error", message: "--plan-only is only valid with grow init" };
   }
-  if (flags.apply && !(positionals[0] === "init" && flags.cloud === true)) {
-    return { kind: "error", message: "--apply is only valid with grow init --cloud" };
+  if (flags.apply && positionals[0] !== "init") {
+    return { kind: "error", message: "--apply is only valid with grow init" };
   }
   if (flags.planOnly && flags.apply) {
     return { kind: "error", message: "--plan-only and --apply cannot be combined" };

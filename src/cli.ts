@@ -37,11 +37,18 @@ import {
   completePlan,
   funnelUpload,
   planBrief,
+  planHashForBody,
   readApprovedPlan,
   readModelPlan,
+  recommendedAhas,
   type InstrumentationPlan,
   type PlanEvent,
+  type PlanPolicyRef,
+  type PlanRouteMeta,
 } from "./plan.js";
+import { criticScorePlan, validatePlan } from "./plan-validate.js";
+import { resolvePolicy, routePolicy, type PolicySignals } from "./policy.js";
+import { scanRepoEvidence } from "./repo-scan.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
 import { partitionPlanEvents } from "./event-batches.js";
@@ -746,6 +753,31 @@ async function init(
   client = prepared.client;
   const projectId = prepared.config.projectId;
   if (!projectId) throw new Error("No project selected.");
+  if (flags.planOnly) {
+    const payload = {
+      ok: true,
+      mode: plan.mode,
+      projectId,
+      planOnly: true,
+      planHash: plan.planHash ?? null,
+      plan: {
+        summary: plan.summary,
+        events: plan.events,
+        funnels: plan.funnels,
+        recommended_ahas: recommendedAhas(plan),
+        route: plan.route,
+        critic: plan.critic,
+        planHash: plan.planHash ?? null,
+      },
+    };
+    emit(
+      io,
+      flags.json,
+      payload,
+      `Plan ready. No source files were changed. Saved to ${PLAN_FILE}.`,
+    );
+    return 0;
+  }
   const instrumenting = plan.mode !== "funnels-only";
   const completed = new Set<InstrumentStep>(prepared.completed);
   const lookup = options.lookupBin ?? whichBin;
@@ -1994,6 +2026,17 @@ const CLOUD_INIT_STEPS = [
 ];
 
 /** Cloud entry point for `grow init`: plan, install the SDK, instrument, push. */
+function journeyHasEnds(document: unknown): boolean {
+  if (!document || typeof document !== "object") return false;
+  const projects = (document as { projects?: unknown }).projects;
+  if (!Array.isArray(projects)) return false;
+  return projects.some((project) => {
+    if (!project || typeof project !== "object") return false;
+    const ends = (project as { ends?: unknown }).ends;
+    return Boolean(ends && typeof ends === "object" && Object.keys(ends as Record<string, unknown>).length > 0);
+  });
+}
+
 async function cloudInit(
   io: IO,
   flags: GlobalFlags,
@@ -2110,12 +2153,16 @@ async function cloudInit(
     view.done("map");
 
     let plan: InstrumentationPlan | null = null;
+    let preloadError: string | null = null;
     const preloaded = env.HELIX_PLAN_JSON?.trim();
     if (preloaded) {
       try {
         const body = JSON.parse(preloaded) as {
           events?: unknown;
           funnels?: unknown;
+          approved?: unknown;
+          planHash?: unknown;
+          critic?: unknown;
         };
         const planned = Array.isArray(body.events)
           ? body.events
@@ -2134,6 +2181,25 @@ async function cloudInit(
           : [];
         // The aha card needs funnels, so an events-only plan still plans.
         if (planned.length > 0 && funnels.length > 0) {
+          const raw = body as Record<string, unknown>;
+          if (raw.approved !== undefined && raw.approved !== true) {
+            preloadError = "The saved plan is not approved.";
+          }
+          if (
+            typeof raw.planHash === "string" &&
+            raw.planHash.length > 0 &&
+            planHashForBody(raw) !== raw.planHash
+          ) {
+            preloadError = "The plan hash does not match its contents. The plan was modified.";
+          }
+          if (
+            !preloadError &&
+            raw.critic &&
+            typeof raw.critic === "object" &&
+            (raw.critic as { passed?: unknown }).passed !== true
+          ) {
+            preloadError = "The plan did not pass the critic gate. Run grow init --cloud --plan-only again.";
+          }
           plan = {
             mode,
             scope: "full",
@@ -2156,9 +2222,42 @@ async function cloudInit(
         plan = null;
       }
     }
+    if (preloadError) throw new Error(preloadError);
 
     if (plan === null) {
       view.start("plan");
+      const evidence = scanRepoEvidence(dir);
+      const policy = resolvePolicy(dir);
+      const signals: PolicySignals = {
+        hasExistingInstrumentation: detection.providers.length > 0,
+        sourceReadable:
+          fs.existsSync(path.join(dir, "package.json")) ||
+          evidence.filesScanned > 0 ||
+          journeyHasEnds(journey.document),
+        journeyMapAvailable: journeyHasEnds(journey.document),
+        wouldInventRequirements: false,
+        userMigratesExisting: detection.providers.length > 0,
+        userKeepsExistingInstrumentation: false,
+      };
+      signals.wouldInventRequirements = !signals.sourceReadable && !signals.journeyMapAvailable;
+      const decision = routePolicy(signals, policy);
+      const policyRef: PlanPolicyRef = {
+        name: policy.metadata.files.length > 0 ? "overlay" : "default",
+        version: policy.version,
+      };
+      const routeMeta: PlanRouteMeta = {
+        signals,
+        playbook: decision.playbook,
+        ...(decision.vagueness !== undefined ? { vagueness: decision.vagueness } : {}),
+        ...(decision.why !== undefined ? { why: decision.why } : {}),
+        ruleId: decision.ruleId,
+      };
+      const playbookEntry = policy.playbooks[decision.playbook];
+      const playbook = playbookEntry
+        ? playbookEntry.prompt
+          ? `${playbookEntry.label}: ${playbookEntry.prompt}`
+          : playbookEntry.label
+        : decision.playbook;
       const planResult = await launchOpenCode({
         cwd: dir,
         env,
@@ -2176,6 +2275,8 @@ async function cloudInit(
           journey: journey.brief,
           planFile: PLAN_FILE,
           existing: detection,
+          evidence,
+          playbook,
         }),
         spawnCommand,
       });
@@ -2190,7 +2291,7 @@ async function cloudInit(
         );
       }
       const model = readModelPlan(fs.readFileSync(planPath, "utf8"));
-      plan = completePlan({
+      const completed = completePlan({
         mode,
         planTier,
         projectId,
@@ -2199,7 +2300,23 @@ async function cloudInit(
         journey: journey.document,
         model,
         existing: detection,
+        planVersion: 2,
+        policy: policyRef,
+        route: routeMeta,
       });
+      const validation = validatePlan(completed, { dir });
+      if (!validation.ok) {
+        throw new Error(`Plan validation failed: ${validation.errors.join("; ")}`);
+      }
+      const critic = criticScorePlan(completed, { minScore: policy.gates.critic.minScore });
+      completed.critic = critic;
+      if (planOnly && policy.gates.critic.enabled !== false && !critic.passed) {
+        const findings = critic.findings.length > 0 ? critic.findings : [`Score ${critic.score} is below ${policy.gates.critic.minScore}.`];
+        throw new Error(
+          `Plan did not pass the critic gate (score ${critic.score} < ${policy.gates.critic.minScore}): ${findings.join("; ")}`,
+        );
+      }
+      plan = completed;
       view.done("plan", plan.summary.slice(0, 60));
     } else {
       view.skip("plan", "Using the existing Grow plan");
@@ -2223,6 +2340,8 @@ async function cloudInit(
           events: finalPlan.events.map((event) => ({ name: event.name })),
           funnels: finalPlan.funnels,
           recommended_ahas: recommended,
+          ...(finalPlan.route ? { route: finalPlan.route } : {}),
+          ...(finalPlan.critic ? { critic: finalPlan.critic } : {}),
         },
       };
       writeCloudResult(planned, env);

@@ -9,10 +9,15 @@ import {
   funnelUpload,
   planBrief,
   planEventNames,
+  planHashForBody,
+  planHashForPlan,
+  planHashMatches,
+  planRevisionBrief,
   readApprovedPlan,
   recommendedAhas,
   writePlan,
 } from "../dist/plan.js";
+import { readInstrumentation, saveInstrumentation } from "../dist/checkpoint.js";
 
 const journey = {
   projects: [
@@ -614,4 +619,127 @@ test("planBrief appends repository evidence and the selected playbook", () => {
   });
   assert.match(textPrompt, /Repository evidence \(deterministic scan\)\nFiles scanned: 1\nRoutes: \/home/);
   assert.doesNotMatch(textPrompt, /Selected playbook:/);
+});
+
+
+test("planRevisionBrief lists the concrete errors and asks for the full JSON plan again", () => {
+  const prompt = planRevisionBrief({
+    mode: "instrument",
+    scope: "full",
+    answers: { aha_moment: "sees the chat answer" },
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+    evidence: "Files scanned: 1\nRoutes: /chat",
+    playbook: "Instrumentation",
+    errors: [
+      "plan.summary must be a non-empty string.",
+      "funnels[0] is a one-step funnel; funnels need at least two steps.",
+    ],
+    previous: '{"summary":""}',
+    revision: 1,
+    maxRevisions: 1,
+  });
+  assert.match(prompt, /Selected playbook: Instrumentation/);
+  assert.match(prompt, /Repository evidence \(deterministic scan\)/);
+  assert.match(prompt, /Revision pass 1 of 1/);
+  assert.match(prompt, /plan\.summary must be a non-empty string\./);
+  assert.match(prompt, /funnels\[0\] is a one-step funnel/);
+  assert.match(prompt, /Previous plan:/);
+  assert.match(prompt, /Write the full corrected JSON plan to \.helix\/grow-plan\.json/);
+  assert.match(prompt, /Write only \.helix\/grow-plan\.json/);
+});
+
+test("planBrief asks for optional event outcome and source hints", () => {
+  const prompt = planBrief({
+    mode: "instrument",
+    scope: "full",
+    answers: {},
+    journey: "Map.",
+    planFile: ".helix/grow-plan.json",
+  });
+  assert.match(prompt, /"outcome":"success"/);
+  assert.match(prompt, /"hints":\[\{"file":"src\/path\.ts","line":12/);
+  assert.match(prompt, /optional "outcome" \(attempt, success, failure, or neutral\)/);
+  assert.match(prompt, /grounded in the deterministic repository evidence/);
+});
+
+test("writePlan stores a deterministic planHash and readApprovedPlan preserves it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-hash-"));
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "sees the chat answer" },
+    journey,
+    planVersion: 2,
+    policy: { name: "default", version: 1 },
+    route: {
+      signals: { sourceReadable: true, hasExistingInstrumentation: false },
+      playbook: "instrumentation",
+      ruleId: "instrument-new",
+    },
+    critic: { score: 9, passed: true, findings: [] },
+    model,
+  });
+  const file = writePlan(dir, plan);
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.match(raw.planHash, /^[0-9a-f]{64}$/);
+  assert.equal(plan.planHash, raw.planHash);
+  assert.equal(planHashForPlan(plan), raw.planHash);
+  assert.equal(planHashForBody(raw), raw.planHash);
+
+  const approved = readApprovedPlan(dir);
+  assert.ok(approved);
+  assert.equal(approved.planHash, raw.planHash);
+  assert.equal(planHashMatches(approved), true);
+  assert.equal(planHashForPlan(approved), raw.planHash);
+
+  const tampers = [
+    (body) => { body.mode = "migrate"; },
+    (body) => { body.events[0].why = "Changed after approval."; },
+    (body) => { body.funnels[0].label = "Changed funnel"; },
+    (body) => { body.projectId = "proj_9"; },
+    (body) => { body.policy.name = "overlay"; },
+    (body) => { body.route.playbook = "discovery"; },
+    (body) => { body.critic.passed = false; },
+    (body) => { body.approved = false; },
+  ];
+  for (const tamper of tampers) {
+    const copy = JSON.parse(fs.readFileSync(file, "utf8"));
+    tamper(copy);
+    assert.notEqual(planHashForBody(copy), raw.planHash);
+  }
+  const eventTampered = JSON.parse(fs.readFileSync(file, "utf8"));
+  eventTampered.events[0].why = "Changed after approval.";
+  fs.writeFileSync(file, JSON.stringify(eventTampered));
+  const reread = readApprovedPlan(dir);
+  assert.equal(reread.planHash, raw.planHash);
+  assert.equal(planHashMatches(reread), false);
+  const criticTampered = JSON.parse(fs.readFileSync(file, "utf8"));
+  criticTampered.events[0].why = plan.events[0].why;
+  criticTampered.critic.passed = false;
+  fs.writeFileSync(file, JSON.stringify(criticTampered));
+  assert.equal(planHashMatches(readApprovedPlan(dir)), false);
+});
+
+test("checkpoint saves and returns the planHash and preserves it across later saves", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-checkpoint-hash-"));
+  const savedJourney = { document: journey, brief: "Saved map" };
+  saveInstrumentation(dir, {
+    projectId: "proj_1",
+    completed: ["plan"],
+    journey: savedJourney,
+    trackedEvents: [],
+    planHash: "abc123",
+  });
+  assert.equal(readInstrumentation(dir, "proj_1").planHash, "abc123");
+  saveInstrumentation(dir, {
+    projectId: "proj_1",
+    completed: ["plan", "journey", "funnels"],
+    journey: savedJourney,
+    trackedEvents: ["opened_app"],
+  });
+  const stored = readInstrumentation(dir, "proj_1");
+  assert.equal(stored.planHash, "abc123");
+  assert.deepEqual(stored.completed, ["plan", "journey", "funnels"]);
 });

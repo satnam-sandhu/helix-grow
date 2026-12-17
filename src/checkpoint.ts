@@ -33,6 +33,8 @@ export type SavedRun = {
   gatewayRunId?: string;
   /** Approved plan event names already verified in application source. */
   trackedEvents?: string[];
+  /** Hash of the approved plan written with this run. */
+  planHash?: string;
 };
 
 type CheckpointFile = { runs: SavedRun[] };
@@ -42,13 +44,19 @@ const INSTRUMENT_ID = "instrumentation";
 export function readInstrumentation(
   dir: string,
   projectId: string,
-): { journey: JourneyRead | null; completed: InstrumentStep[]; trackedEvents: string[] } | null {
+): {
+  journey: JourneyRead | null;
+  completed: InstrumentStep[];
+  trackedEvents: string[];
+  planHash: string | null;
+} | null {
   const run = readRun(dir, "instrumentation", INSTRUMENT_ID);
   if (!run || run.projectId !== projectId) return null;
   return {
     journey: journeyFrom(run),
     completed: run.completed,
     trackedEvents: run.trackedEvents ?? [],
+    planHash: run.planHash ?? null,
   };
 }
 
@@ -59,9 +67,12 @@ export function saveInstrumentation(
     completed: InstrumentStep[];
     journey?: JourneyRead | null;
     trackedEvents?: string[];
+    planHash?: string | null;
   },
 ): void {
   const completed = INSTRUMENT_STEPS.filter((step) => input.completed.includes(step));
+  const existing = readRun(dir, "instrumentation", INSTRUMENT_ID);
+  const planHash = input.planHash ?? existing?.planHash;
   const run: SavedRun = {
     implementation: "instrumentation",
     id: INSTRUMENT_ID,
@@ -75,6 +86,7 @@ export function saveInstrumentation(
   if (input.trackedEvents && input.trackedEvents.length > 0) {
     run.trackedEvents = [...new Set(input.trackedEvents)];
   }
+  if (planHash) run.planHash = planHash;
   writeRun(dir, run);
 }
 
@@ -201,6 +213,9 @@ function normalizeRun(value: unknown): SavedRun | null {
   if (typeof run.commit === "string" && run.commit.trim()) saved.commit = run.commit.trim();
   if (typeof run.gatewayRunId === "string" && run.gatewayRunId.trim()) {
     saved.gatewayRunId = run.gatewayRunId.trim();
+  }
+  if (typeof run.planHash === "string" && run.planHash.trim()) {
+    saved.planHash = run.planHash.trim();
   }
   if (Array.isArray(run.trackedEvents)) {
     const events = [...new Set(run.trackedEvents
