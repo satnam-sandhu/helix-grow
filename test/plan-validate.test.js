@@ -1,0 +1,312 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  criticBrief,
+  criticScorePlan,
+  parseCriticResult,
+  validatePlan,
+} from "../dist/plan-validate.js";
+
+function event(name, extra = {}) {
+  return {
+    name,
+    route: "/chat",
+    journey: "/ -> /chat",
+    why: `The user reaches ${name} on the core journey.`,
+    hints: [{ file: "src/app/chat/page.tsx", line: 10, surface: "chat" }],
+    ...extra,
+  };
+}
+
+function strongPlan() {
+  return {
+    mode: "instrument",
+    summary: "Instrument the onboarding journey, upload outcomes, and the chat aha moment.",
+    events: [
+      event("opened_app", {
+        route: "/",
+        journey: "/ -> /chat",
+        hints: [{ file: "src/app/page.tsx", line: 5 }],
+      }),
+      event("saw_answer", {
+        route: "/chat",
+        journey: "/ -> /chat",
+        hints: [{ file: "src/app/chat/page.tsx", line: 12 }],
+      }),
+      event("upload_started", {
+        route: "/projects/:id",
+        journey: "/ -> /projects/:id",
+        outcome: "attempt",
+        hints: [{ file: "src/upload.ts", line: 3 }],
+      }),
+      event("upload_succeeded", {
+        route: "/projects/:id",
+        journey: "/ -> /projects/:id",
+        outcome: "success",
+        hints: [{ file: "src/upload.ts", line: 8 }],
+      }),
+      event("upload_failed", {
+        route: "/projects/:id",
+        journey: "/ -> /projects/:id",
+        outcome: "failure",
+        hints: [{ file: "src/upload.ts", line: 10 }],
+      }),
+    ],
+    funnels: [
+      {
+        bucket: "activation",
+        label: "Open app to first answer",
+        steps: [
+          { event: "opened_app", label: "Open app", role: "entry" },
+          { event: "saw_answer", label: "See answer", role: "aha" },
+        ],
+      },
+      {
+        bucket: "activation",
+        label: "Open app to uploaded project",
+        steps: [
+          { event: "opened_app", label: "Open app", role: "entry" },
+          { event: "upload_succeeded", label: "Upload succeeds", role: "aha" },
+        ],
+      },
+    ],
+  };
+}
+
+test("a strong plan validates cleanly and passes the structural critic", () => {
+  const plan = strongPlan();
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, true);
+  assert.deepEqual(validation.errors, []);
+  assert.deepEqual(validation.warnings, []);
+
+  const critic = criticScorePlan(plan);
+  assert.equal(critic.score, 10);
+  assert.equal(critic.passed, true);
+  assert.deepEqual(critic.findings, []);
+});
+
+test("duplicate event names and malformed names are errors", () => {
+  const plan = strongPlan();
+  plan.events.push(event("opened_app").valueOf());
+  plan.events.push(event("Bad Name"));
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, false);
+  assert.ok(validation.errors.some((error) => /Duplicate event name: opened_app/.test(error)));
+  assert.ok(validation.errors.some((error) => /snake_case/.test(error)));
+});
+
+test("funnel validation rejects unknown refs, bad roles, wrong endpoints, duplicates, and one-step funnels", () => {
+  const plan = strongPlan();
+  plan.funnels = [
+    {
+      bucket: "activation",
+      label: "Bad endpoints",
+      steps: [
+        { event: "opened_app", label: "Open", role: "connecting" },
+        { event: "missing_event", label: "Oof", role: "connecting" },
+      ],
+    },
+    {
+      bucket: "activation",
+      label: "Repeated events",
+      steps: [
+        { event: "opened_app", label: "Open", role: "entry" },
+        { event: "opened_app", label: "Open again", role: "connecting" },
+        { event: "saw_answer", label: "See", role: "finish" },
+      ],
+    },
+    {
+      bucket: "acquisition",
+      label: "One step",
+      steps: [{ event: "opened_app", label: "Open", role: "entry" }],
+    },
+    {
+      bucket: "retention",
+      label: "Bad bucket",
+      steps: [
+        { event: "opened_app", label: "Open", role: "entry" },
+        { event: "saw_answer", label: "See", role: "aha" },
+      ],
+    },
+  ];
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, false);
+  const joined = validation.errors.join("\n");
+  assert.match(joined, /"missing_event" is not in plan\.events/);
+  assert.match(joined, /must start with an entry step/);
+  assert.match(joined, /must end with an aha step/);
+  assert.match(joined, /repeats event "opened_app"/);
+  assert.match(joined, /one-step funnel/);
+  assert.match(joined, /bucket must be activation/);
+  assert.match(joined, /role must be entry/);
+});
+
+test("migrate plans require providers and array-shaped gaps/eventMap", () => {
+  const plan = { ...strongPlan(), mode: "migrate" };
+  const missing = validatePlan(plan);
+  assert.equal(missing.ok, false);
+  assert.ok(missing.errors.some((error) => /requires a migration block/.test(error)));
+
+  plan.migration = { providers: [], gaps: [], eventMap: [] };
+  const noProviders = validatePlan(plan);
+  assert.equal(noProviders.ok, false);
+  assert.ok(noProviders.errors.some((error) => /providers must be a non-empty array/.test(error)));
+
+  plan.migration = {
+    providers: ["posthog"],
+    gaps: [],
+    eventMap: [],
+  };
+  const valid = validatePlan(plan);
+  assert.equal(valid.ok, true, valid.errors.join("\n"));
+
+  plan.migration = {
+    providers: ["posthog"],
+    gaps: "not an array",
+    eventMap: [{ from: "old", to: "" }],
+  };
+  const bad = validatePlan(plan);
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((error) => /gaps must be an array/.test(error)));
+  assert.ok(bad.errors.some((error) => /eventMap\[0\]\.to/.test(error)));
+});
+
+test("funnels-only plans cannot invent events outside existingEventNames", () => {
+  const plan = {
+    mode: "funnels-only",
+    summary: "Use the existing PostHog events for onboarding funnels.",
+    events: [
+      event("opened_app"),
+      event("saw_answer"),
+    ],
+    funnels: [
+      {
+        bucket: "activation",
+        label: "Open to answer",
+        steps: [
+          { event: "opened_app", label: "Open", role: "entry" },
+          { event: "saw_answer", label: "Answer", role: "aha" },
+        ],
+      },
+    ],
+  };
+  const rejected = validatePlan(plan, { existingEventNames: ["opened_app"] });
+  assert.equal(rejected.ok, false);
+  assert.ok(
+    rejected.errors.some(
+      (error) => /invented event "saw_answer".*existingEventNames/.test(error),
+    ),
+  );
+
+  const accepted = validatePlan(plan, {
+    existingEventNames: ["opened_app", "saw_answer"],
+  });
+  assert.equal(accepted.ok, true, accepted.errors.join("\n"));
+});
+
+test("outcome and hint shapes are validated", () => {
+  const plan = strongPlan();
+  plan.events[0].outcome = "maybe";
+  plan.events[1].hints = [{ file: "", line: 0, surface: "" }];
+  plan.events[2].hints = "not an array";
+  plan.events[3].evidence = 42;
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, false);
+  const joined = validation.errors.join("\n");
+  assert.match(joined, /outcome must be one of attempt, success, failure, neutral/);
+  assert.match(joined, /hints\[0\]\.file must be a non-empty string/);
+  assert.match(joined, /hints\[0\]\.line must be a positive integer/);
+  assert.match(joined, /hints\[0\]\.surface must be a non-empty string/);
+  assert.match(joined, /hints must be an array/);
+  assert.match(joined, /evidence must be a string/);
+});
+
+test("missing hinted files are warnings only when dir is provided", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-validate-"));
+  fs.mkdirSync(path.join(root, "src/app/chat"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src/app/chat/page.tsx"), "export default function Page() {}\n");
+  const plan = strongPlan();
+  const withDir = validatePlan(plan, { dir: root });
+  assert.equal(withDir.ok, true);
+  assert.ok(withDir.warnings.length >= 1);
+  assert.ok(withDir.warnings.some((warning) => /hint file not found: src\/upload\.ts/.test(warning)));
+});
+
+test("the structural critic rejects weak plans with concrete findings", () => {
+  const weak = {
+    mode: "instrument",
+    summary: "Short.",
+    events: [
+      event("opened_app", { hints: [] }),
+      event("upload_failed", { hints: [], route: "/upload", journey: "/ -> /upload" }),
+    ],
+    funnels: [
+      {
+        bucket: "acquisition",
+        label: "Open to fail",
+        steps: [
+          { event: "opened_app", label: "Open", role: "entry" },
+          { event: "upload_failed", label: "Fail", role: "aha" },
+        ],
+      },
+    ],
+  };
+  const critic = criticScorePlan(weak);
+  assert.equal(critic.passed, false);
+  assert.ok(critic.score < 8);
+  const findings = critic.findings.join("\n");
+  assert.match(findings, /No events include source evidence hints/);
+  assert.match(findings, /fewer than two funnels/);
+  assert.match(findings, /no activation funnel/);
+  assert.match(findings, /Failure events for "upload" are missing paired/);
+  assert.match(findings, /fewer than three events/);
+  assert.match(findings, /summary is too short/);
+});
+
+test("the structural critic fails hard validation errors immediately", () => {
+  const critic = criticScorePlan({ mode: "instrument", events: [], funnels: [] });
+  assert.equal(critic.passed, false);
+  assert.ok(critic.score <= 2);
+  assert.ok(critic.findings.some((finding) => finding.startsWith("Validation error:")));
+});
+
+test("criticBrief asks for strict JSON and honors the policy gate", () => {
+  const plan = strongPlan();
+  const prompt = criticBrief(plan, {
+    gates: { critic: { minScore: 9, maxRevisions: 2 } },
+  });
+  assert.match(prompt, /fresh critic/);
+  assert.match(prompt, /at least 9/);
+  assert.match(prompt, /clarity, executability, journey\/event coverage, outcome tracking/);
+  assert.match(prompt, /architecture risk/);
+  assert.match(prompt, /STRICT JSON only/);
+  assert.match(prompt, /"revision_instructions"/);
+  assert.match(prompt, /Maximum revision passes: 2/);
+  assert.match(prompt, /upload_started/);
+});
+
+test("parseCriticResult handles fenced JSON and normalizes findings", () => {
+  const fenced = parseCriticResult(
+    'Here is my review:\n```json\n{"score":9,"passed":true,"findings":["Good coverage"],"revision_instructions":[]}\n```',
+  );
+  assert.deepEqual(fenced, {
+    score: 9,
+    passed: true,
+    findings: ["Good coverage"],
+  });
+
+  const embedded = parseCriticResult(
+    'Result: {"score":"6","findings":[{"message":"Missing failures"},"Thin summary"]}',
+  );
+  assert.equal(embedded.score, 6);
+  assert.equal(embedded.passed, false);
+  assert.deepEqual(embedded.findings, ["Missing failures", "Thin summary"]);
+
+  assert.throws(() => parseCriticResult("not json"), /valid JSON/);
+  assert.throws(() => parseCriticResult('{"findings":[]}'), /numeric score/);
+});

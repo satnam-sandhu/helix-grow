@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { completePlan, funnelUpload, planBrief, planEventNames, recommendedAhas } from "../dist/plan.js";
+import {
+  completePlan,
+  funnelUpload,
+  planBrief,
+  planEventNames,
+  readApprovedPlan,
+  recommendedAhas,
+  writePlan,
+} from "../dist/plan.js";
 
 const journey = {
   projects: [
@@ -412,4 +423,195 @@ test("a plan with only one-step funnels is rejected with the real reason", () =>
       }),
     /did not name any valid funnels/,
   );
+});
+
+test("completePlan preserves optional event fields and plan metadata", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "the deploy finishes" },
+    journey,
+    planVersion: 2,
+    policy: { name: "default", version: 1 },
+    route: {
+      signals: { sourceReadable: true, hasExistingInstrumentation: false },
+      playbook: "instrumentation",
+      why: "No existing instrumentation.",
+      ruleId: "instrument-new",
+    },
+    critic: { score: 9, passed: true, findings: [] },
+    model: {
+      summary: "The aha is seeing the chat answer.",
+      ahaEnds: ["/chat"],
+      events: [
+        {
+          name: "opened_app",
+          route: "/",
+          why: "The path starts here.",
+          outcome: "attempt",
+          hints: [{ file: "src/app/page.tsx", line: 4, surface: "home" }],
+          evidence: "trackEvent('opened_app')",
+        },
+        {
+          name: "saw_answer",
+          route: "/chat",
+          why: "The user sees the answer.",
+          outcome: "success",
+          hints: [{ file: "src/app/chat/page.tsx", line: 12 }],
+        },
+      ],
+      funnels: [funnel("opened_app", "saw_answer")],
+    },
+  });
+
+  assert.equal(plan.planVersion, 2);
+  assert.deepEqual(plan.policy, { name: "default", version: 1 });
+  assert.equal(plan.route.playbook, "instrumentation");
+  assert.equal(plan.route.ruleId, "instrument-new");
+  assert.deepEqual(plan.critic, { score: 9, passed: true, findings: [] });
+  const opened = plan.events.find((event) => event.name === "opened_app");
+  assert.equal(opened.outcome, "attempt");
+  assert.deepEqual(opened.hints, [{ file: "src/app/page.tsx", line: 4, surface: "home" }]);
+  assert.equal(opened.evidence, "trackEvent('opened_app')");
+  const answer = plan.events.find((event) => event.name === "saw_answer");
+  assert.equal(answer.outcome, "success");
+  assert.deepEqual(answer.hints, [{ file: "src/app/chat/page.tsx", line: 12 }]);
+});
+
+test("writePlan and readApprovedPlan preserve optional event fields and metadata", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-"));
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "the deploy finishes" },
+    journey,
+    planVersion: 2,
+    policy: { name: "default", version: 1 },
+    route: {
+      signals: { sourceReadable: true, hasExistingInstrumentation: false },
+      playbook: "instrumentation",
+      vagueness: "low",
+      why: "No existing instrumentation.",
+      ruleId: "instrument-new",
+    },
+    critic: { score: 8, passed: true, findings: ["Check hint provenance."] },
+    model: {
+      summary: "The aha is seeing the chat answer.",
+      ahaEnds: ["/chat"],
+      events: [
+        {
+          name: "opened_app",
+          route: "/",
+          why: "The path starts here.",
+          outcome: "neutral",
+          hints: [{ file: "src/app/page.tsx", surface: "home" }],
+          evidence: "root route",
+        },
+        {
+          name: "saw_answer",
+          route: "/chat",
+          why: "The user sees the answer.",
+          hints: [{ file: "src/app/chat/page.tsx", line: 12 }],
+        },
+      ],
+      funnels: [funnel("opened_app", "saw_answer")],
+    },
+  });
+
+  const file = writePlan(dir, plan);
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(raw.planVersion, 2);
+  assert.equal(raw.policy.name, "default");
+  assert.equal(raw.route.playbook, "instrumentation");
+  assert.equal(raw.critic.score, 8);
+
+  const approved = readApprovedPlan(dir);
+  assert.ok(approved);
+  assert.equal(approved.planVersion, 2);
+  assert.deepEqual(approved.policy, { name: "default", version: 1 });
+  assert.deepEqual(approved.route, {
+    signals: { sourceReadable: true, hasExistingInstrumentation: false },
+    playbook: "instrumentation",
+    vagueness: "low",
+    why: "No existing instrumentation.",
+    ruleId: "instrument-new",
+  });
+  assert.deepEqual(approved.critic, {
+    score: 8,
+    passed: true,
+    findings: ["Check hint provenance."],
+  });
+  const opened = approved.events.find((event) => event.name === "opened_app");
+  assert.equal(opened.outcome, "neutral");
+  assert.deepEqual(opened.hints, [{ file: "src/app/page.tsx", surface: "home" }]);
+  assert.equal(opened.evidence, "root route");
+});
+
+test("readApprovedPlan stays backward compatible with older plan files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-old-"));
+  fs.mkdirSync(path.join(dir, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Old plan.",
+      events: [
+        { name: "opened_app", route: "/", journey: "/", why: "Start." },
+        { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+      ],
+      funnels: [funnel("opened_app", "saw_answer")],
+    }),
+  );
+  const approved = readApprovedPlan(dir);
+  assert.ok(approved);
+  assert.equal(approved.planVersion, undefined);
+  assert.equal(approved.policy, undefined);
+  assert.equal(approved.route, undefined);
+  assert.equal(approved.critic, undefined);
+  assert.deepEqual(
+    approved.events.map((event) => event.name),
+    ["opened_app", "saw_answer"],
+  );
+  assert.equal("outcome" in approved.events[0], false);
+});
+
+test("planBrief appends repository evidence and the selected playbook", () => {
+  const prompt = planBrief({
+    mode: "instrument",
+    scope: "full",
+    answers: { aha_moment: "sees the chat answer" },
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+    playbook: "Instrumentation",
+    evidence: {
+      filesScanned: 2,
+      existingCalls: [{ name: "upload_started", file: "src/upload.ts", line: 4, kind: "track" }],
+      routes: ["/", "/dashboard"],
+      surfaces: [{ kind: "catch", file: "src/upload.ts", line: 9, hint: "catch (error) {" }],
+    },
+  });
+  assert.match(prompt, /Selected playbook: Instrumentation\. Follow this playbook's scope and rules exactly\./);
+  assert.match(prompt, /Repository evidence \(deterministic scan\)/);
+  assert.match(prompt, /Files scanned: 2/);
+  assert.match(prompt, /Routes: \/, \/dashboard/);
+  assert.match(prompt, /src\/upload\.ts:4 track upload_started/);
+  assert.match(prompt, /src\/upload\.ts:9 catch: catch \(error\) \{/);
+
+  const textPrompt = planBrief({
+    mode: "instrument",
+    scope: "full",
+    answers: {},
+    journey: "Map.",
+    planFile: ".helix/grow-plan.json",
+    evidence: "Files scanned: 1\nRoutes: /home",
+  });
+  assert.match(textPrompt, /Repository evidence \(deterministic scan\)\nFiles scanned: 1\nRoutes: \/home/);
+  assert.doesNotMatch(textPrompt, /Selected playbook:/);
 });
