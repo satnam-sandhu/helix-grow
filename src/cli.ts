@@ -714,6 +714,47 @@ function planMetadataSummary(plan: InstrumentationPlan | null | undefined): Plan
   };
 }
 
+function cloudPlanUploadPlan(
+  plan: InstrumentationPlan,
+  recommended: string[],
+): Record<string, unknown> {
+  const propertyConcepts = (plan.propertyConcepts ?? []).map((row) => ({
+    ...(typeof row.event === "string" && row.event.trim().length > 0
+      ? { event: row.event.trim() }
+      : {}),
+    property: row.property,
+    concept: row.concept,
+    ...(typeof row.unit === "string" && row.unit.trim().length > 0
+      ? { unit: row.unit.trim() }
+      : {}),
+  }));
+  const identityMap = (plan.identityMap ?? []).map((row) => ({
+    entity_type: row.entityType,
+    source_field: row.sourceField,
+    ...(typeof row.targetField === "string" && row.targetField.trim().length > 0
+      ? { target_field: row.targetField.trim() }
+      : {}),
+    ...(typeof row.notes === "string" && row.notes.trim().length > 0
+      ? { notes: row.notes.trim() }
+      : {}),
+  }));
+  return {
+    events: plan.events.map((event) => ({
+      name: event.name,
+      ...(typeof event.concept === "string" && event.concept.trim().length > 0
+        ? { concept: event.concept.trim() }
+        : {}),
+      ...(typeof event.entityType === "string" && event.entityType.trim().length > 0
+        ? { entity_type: event.entityType.trim() }
+        : {}),
+    })),
+    funnels: plan.funnels,
+    recommended_ahas: recommended,
+    ...(propertyConcepts.length > 0 ? { properties: propertyConcepts } : {}),
+    ...(identityMap.length > 0 ? { identity_map: identityMap } : {}),
+  };
+}
+
 function planResultFields(plan: InstrumentationPlan): {
   plan: PlanMetadataSummary;
   planHash: string | null;
@@ -2729,6 +2770,15 @@ async function cloudInit(
             ...(raw.migration && typeof raw.migration === "object"
               ? { migration: raw.migration as InstrumentationPlan["migration"] }
               : {}),
+            ...(Array.isArray(raw.propertyConcepts)
+              ? {
+                  propertyConcepts:
+                    raw.propertyConcepts as InstrumentationPlan["propertyConcepts"],
+                }
+              : {}),
+            ...(Array.isArray(raw.identityMap)
+              ? { identityMap: raw.identityMap as InstrumentationPlan["identityMap"] }
+              : {}),
             ...(typeof raw.planVersion === "number"
               ? { planVersion: raw.planVersion }
               : {}),
@@ -2877,9 +2927,7 @@ async function cloudInit(
         critic: meta.critic,
         playbook: meta.playbook,
         plan: {
-          events: finalPlan.events.map((event) => ({ name: event.name })),
-          funnels: finalPlan.funnels,
-          recommended_ahas: recommended,
+          ...cloudPlanUploadPlan(finalPlan, recommended),
           ...meta,
           ...(finalPlan.route ? { route: finalPlan.route } : {}),
           ...(finalPlan.critic ? { critic: finalPlan.critic } : {}),
@@ -2964,9 +3012,7 @@ async function cloudInit(
         playbook: meta.playbook,
         track: activeTrack,
         plan: {
-          events: finalPlan.events.map((event) => ({ name: event.name })),
-          funnels: finalPlan.funnels,
-          recommended_ahas: recommended,
+          ...cloudPlanUploadPlan(finalPlan, recommended),
           ...meta,
         },
       };
@@ -3031,9 +3077,7 @@ async function cloudInit(
       playbook: meta.playbook,
       track: activeTrack,
       plan: {
-        events: finalPlan.events.map((event) => ({ name: event.name })),
-        funnels: finalPlan.funnels,
-        recommended_ahas: recommended,
+        ...cloudPlanUploadPlan(finalPlan, recommended),
         ...meta,
       },
     };

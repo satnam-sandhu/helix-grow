@@ -743,3 +743,247 @@ test("checkpoint saves and returns the planHash and preserves it across later sa
   assert.equal(stored.planHash, "abc123");
   assert.deepEqual(stored.completed, ["plan", "journey", "funnels"]);
 });
+
+test("completePlan preserves semantic concepts, entity types, property concepts and identity links", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_semantic",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "sees the deploy succeed" },
+    journey: { projects: [{ framework: "next", root: ".", ends: { "/signup": [["/", "/signup"]] } }] },
+    model: {
+      summary: "Instrument signup, deploy and billing with semantic concepts.",
+      ahaEnds: ["/signup"],
+      events: [
+        {
+          name: "landing_viewed",
+          route: "/",
+          why: "Visitor lands on the product.",
+          outcome: "neutral",
+          concept: "visit",
+          entityType: "visitor",
+        },
+        {
+          name: "signed_up",
+          route: "/signup",
+          why: "User signs up.",
+          outcome: "success",
+          concept: "signup",
+          entityType: "user",
+        },
+        {
+          name: "invoice_paid",
+          route: "/billing",
+          why: "User pays an invoice.",
+          outcome: "success",
+          concept: "purchase",
+          entityType: "user",
+        },
+        {
+          name: "health_check",
+          route: "/health",
+          why: "User checks health.",
+          outcome: "neutral",
+        },
+      ],
+      funnels: [
+        {
+          bucket: "activation",
+          label: "Landing to signup",
+          steps: [
+            { event: "landing_viewed", label: "Landing", role: "entry", concept: "visit" },
+            { event: "signed_up", label: "Sign up", role: "aha", concept: "signup" },
+          ],
+        },
+      ],
+      propertyConcepts: [
+        { event: "invoice_paid", property: "amount", concept: "revenue", unit: "USD" },
+      ],
+      identityMap: [
+        {
+          entityType: "user",
+          sourceField: "person_id",
+          targetField: "entity_id",
+          notes: "canonical ClickHouse person_id",
+        },
+      ],
+    },
+  });
+
+  const landing = plan.events.find((event) => event.name === "landing_viewed");
+  assert.equal(landing.concept, "visit");
+  assert.equal(landing.entityType, "visitor");
+  assert.equal(plan.events.find((event) => event.name === "health_check").concept, undefined);
+  assert.equal(plan.funnels[0].steps[0].concept, "visit");
+  assert.equal(plan.funnels[0].steps[1].concept, "signup");
+  assert.deepEqual(plan.propertyConcepts, [
+    { event: "invoice_paid", property: "amount", concept: "revenue", unit: "USD" },
+  ]);
+  assert.deepEqual(plan.identityMap, [
+    {
+      entityType: "user",
+      sourceField: "person_id",
+      targetField: "entity_id",
+      notes: "canonical ClickHouse person_id",
+    },
+  ]);
+
+  const upload = funnelUpload(plan);
+  assert.deepEqual(upload.events, [
+    { event: "landing_viewed", concept: "visit", entity_type: "visitor" },
+    { event: "signed_up", concept: "signup", entity_type: "user" },
+    { event: "invoice_paid", concept: "purchase", entity_type: "user" },
+    "health_check",
+  ]);
+  assert.equal(upload.funnels[0].steps[0].concept, "visit");
+  assert.deepEqual(upload.properties, [
+    { event: "invoice_paid", property: "amount", concept: "revenue", unit: "USD" },
+  ]);
+  assert.deepEqual(upload.identity_map, [
+    {
+      entity_type: "user",
+      source_field: "person_id",
+      target_field: "entity_id",
+      notes: "canonical ClickHouse person_id",
+    },
+  ]);
+});
+
+test("legacy funnel upload payload never adds semantic keys", () => {
+  const upload = funnelUpload({
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Legacy plan.",
+    answers: {},
+    events: [
+      { name: "opened_app", route: "/", journey: "/", why: "Start." },
+      { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+    ],
+    funnels: [funnel("opened_app", "saw_answer")],
+  });
+  assert.deepEqual(upload.events, ["opened_app", "saw_answer"]);
+  assert.equal("properties" in upload, false);
+  assert.equal("identity_map" in upload, false);
+  assert.equal("concept" in upload.funnels[0].steps[0], false);
+  assert.deepEqual(upload.funnels[0].steps, [
+    { event: "opened_app", label: "Start", role: "entry" },
+    { event: "saw_answer", label: "Finish", role: "aha" },
+  ]);
+});
+
+test("legacy approved plan hash remains valid after semantic fields are added", () => {
+  const body = {
+    approved: true,
+    mode: "instrument",
+    scope: "full",
+    planTier: "free",
+    projectId: "proj_legacy",
+    projectName: "Legacy",
+    summary: "Legacy instrumentation plan for the core chat journey.",
+    events: [
+      { name: "opened_app", route: "/", journey: "/ -> /chat", why: "Start." },
+      { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+    ],
+    funnels: [
+      {
+        bucket: "activation",
+        label: "Open to answer",
+        steps: [
+          { event: "opened_app", label: "Start", role: "entry" },
+          { event: "saw_answer", label: "Finish", role: "aha" },
+        ],
+      },
+    ],
+    planVersion: 2,
+  };
+  const legacyHash = "664781a3ca05601996aa573f5ed3905757f80907dc8b5898502d079c8d2b475c";
+  assert.equal(planHashForBody(body), legacyHash);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-legacy-hash-"));
+  fs.mkdirSync(path.join(dir, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, ".helix/grow-plan.json"),
+    JSON.stringify({ ...body, planHash: legacyHash }),
+  );
+  const approved = readApprovedPlan(dir);
+  assert.ok(approved);
+  assert.equal(approved.planHash, legacyHash);
+  assert.equal(planHashForPlan(approved), legacyHash);
+  assert.equal(planHashMatches(approved), true);
+  assert.equal("concept" in approved.events[0], false);
+  assert.equal("entityType" in approved.events[0], false);
+  assert.equal("propertyConcepts" in approved, false);
+  assert.equal("identityMap" in approved, false);
+});
+
+test("writePlan and readApprovedPlan preserve semantic maps and hash them", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-semantic-"));
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_semantic",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "signs up" },
+    journey: { projects: [{ framework: "next", root: ".", ends: { "/signup": [["/", "/signup"]] } }] },
+    model: {
+      summary: "Semantic plan with concepts and maps.",
+      ahaEnds: ["/signup"],
+      events: [
+        { name: "opened_app", route: "/", why: "Start.", concept: "visit", entityType: "visitor" },
+        { name: "signed_up", route: "/signup", why: "Sign up.", concept: "signup", entityType: "user" },
+      ],
+      funnels: [
+        {
+          bucket: "activation",
+          label: "Open to signup",
+          steps: [
+            { event: "opened_app", label: "Open", role: "entry", concept: "visit" },
+            { event: "signed_up", label: "Sign up", role: "aha", concept: "signup" },
+          ],
+        },
+      ],
+      propertyConcepts: [{ property: "amount", concept: "revenue", unit: "USD" }],
+      identityMap: [{ entityType: "user", sourceField: "person_id" }],
+    },
+  });
+  const file = writePlan(dir, plan);
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(raw.events[0].concept, "visit");
+  assert.equal(raw.events[0].entityType, "visitor");
+  assert.equal(raw.funnels[0].steps[0].concept, "visit");
+  assert.deepEqual(raw.propertyConcepts, [{ property: "amount", concept: "revenue", unit: "USD" }]);
+  assert.deepEqual(raw.identityMap, [{ entityType: "user", sourceField: "person_id" }]);
+  assert.equal(planHashForBody(raw), raw.planHash);
+
+  const approved = readApprovedPlan(dir);
+  assert.ok(approved);
+  assert.equal(approved.events[0].concept, "visit");
+  assert.equal(approved.events[0].entityType, "visitor");
+  assert.equal(approved.funnels[0].steps[0].concept, "visit");
+  assert.deepEqual(approved.propertyConcepts, raw.propertyConcepts);
+  assert.deepEqual(approved.identityMap, raw.identityMap);
+  assert.equal(planHashForPlan(approved), raw.planHash);
+  assert.equal(planHashMatches(approved), true);
+
+  const tampered = JSON.parse(fs.readFileSync(file, "utf8"));
+  tampered.events[0].concept = "signup";
+  assert.notEqual(planHashForBody(tampered), raw.planHash);
+});
+
+test("planBrief asks for canonical concepts, property concepts and identity maps", () => {
+  const prompt = planBrief({
+    scope: "full",
+    answers: { aha_moment: "sees the deploy finish" },
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+  });
+  assert.match(prompt, /canonical concept/);
+  assert.match(prompt, /Never invent a concept id/);
+  assert.match(prompt, /propertyConcepts/);
+  assert.match(prompt, /identityMap/);
+  assert.match(prompt, /activation/);
+  assert.match(prompt, /entityType/);
+});

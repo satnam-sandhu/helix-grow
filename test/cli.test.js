@@ -502,6 +502,98 @@ test("sync pushes the saved journey map and funnels to Helix", async () => {
   assert.equal(funnelBody.funnels.length, 1);
   assert.deepEqual(funnelBody.events, ["opened_app", "saw_answer"]);
   assert.deepEqual(funnelBody.recommended_ahas, ["saw_answer"]);
+  assert.equal("properties" in funnelBody, false);
+  assert.equal("identity_map" in funnelBody, false);
+});
+
+test("sync re-pushes semantic maps from the saved plan", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-sync-semantic-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const planFile = path.join(root, ".helix", "grow-plan.json");
+  fs.mkdirSync(path.dirname(planFile), { recursive: true });
+  fs.writeFileSync(
+    planFile,
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Semantic sync test.",
+      events: [
+        {
+          name: "opened_app",
+          route: "/",
+          journey: "/",
+          why: "App opened.",
+          concept: "visit",
+          entityType: "visitor",
+        },
+        {
+          name: "saw_answer",
+          route: "/chat",
+          journey: "/ -> /chat",
+          why: "Answer seen.",
+          concept: "activation",
+          entityType: "user",
+        },
+      ],
+      funnels: [
+        {
+          bucket: "activation",
+          label: "Open to answer",
+          steps: [
+            { event: "opened_app", label: "Start", role: "entry", concept: "visit" },
+            { event: "saw_answer", label: "Finish", role: "aha", concept: "activation" },
+          ],
+        },
+      ],
+      propertyConcepts: [
+        { event: "saw_answer", property: "latency_ms", concept: "activation", unit: "ms" },
+      ],
+      identityMap: [
+        { entityType: "user", sourceField: "person_id", targetField: "entity_id" },
+      ],
+    }),
+  );
+  const seen = [];
+  const io = capture();
+  const code = await run(["sync", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl: async (url, init) => {
+      const href = String(url);
+      seen.push({ href, body: init?.body });
+      if (href.endsWith("/grow/funnels")) return savedFunnels();
+      return new Response("nope", { status: 404 });
+    },
+  });
+  assert.equal(code, 0);
+  const funnels = seen.find((call) => call.href.endsWith("/grow/funnels"));
+  assert.ok(funnels, "funnels should be pushed");
+  const funnelBody = JSON.parse(funnels.body);
+  assert.deepEqual(funnelBody.events, [
+    { event: "opened_app", concept: "visit", entity_type: "visitor" },
+    { event: "saw_answer", concept: "activation", entity_type: "user" },
+  ]);
+  assert.equal(funnelBody.funnels[0].steps[0].concept, "visit");
+  assert.deepEqual(funnelBody.properties, [
+    { event: "saw_answer", property: "latency_ms", concept: "activation", unit: "ms" },
+  ]);
+  assert.deepEqual(funnelBody.identity_map, [
+    { entity_type: "user", source_field: "person_id", target_field: "entity_id" },
+  ]);
 });
 
 test("init writes the SDK env and starts OpenCode without showing secrets", async () => {

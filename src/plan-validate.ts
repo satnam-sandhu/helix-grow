@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { eventActionBase } from "./event-batches.js";
 import type { InstrumentationPlan, PlanEvent } from "./plan.js";
+import { isSemanticConcept, isSemanticEntityType } from "./semantic-ontology.js";
 export { planRevisionBrief } from "./plan.js";
 import type { Policy } from "./policy.js";
 
@@ -11,6 +12,8 @@ const OUTCOMES = ["attempt", "success", "failure", "neutral"] as const;
 const FUNNEL_BUCKETS = ["activation", "acquisition", "monetization"] as const;
 const STEP_ROLES = ["entry", "connecting", "aha"] as const;
 const SNAKE_CASE = /^[a-z][a-z0-9_]*$/;
+const MAX_PROPERTY_CONCEPTS = 500;
+const MAX_IDENTITY_LINKS = 100;
 
 export type PlanValidation = {
   ok: boolean;
@@ -43,6 +46,7 @@ export function validatePlan(
   }
 
   const eventNames = new Set<string>();
+  const eventConcepts = new Map<string, string>();
   const eventsRaw = plan.events;
   if (!Array.isArray(eventsRaw) || eventsRaw.length === 0) {
     errors.push("plan.events must be a non-empty array.");
@@ -77,6 +81,20 @@ export function validatePlan(
       if (raw.action !== undefined) {
         if (typeof raw.action !== "string" || raw.action.trim().length === 0) {
           errors.push(`${where}.action must be a non-empty string when present.`);
+        }
+      }
+      if (raw.concept !== undefined) {
+        const concept = validateConceptField(raw.concept, `${where}.concept`, errors);
+        if (concept && name) eventConcepts.set(name, concept);
+      }
+      if (raw.entityType !== undefined) {
+        if (typeof raw.entityType !== "string" || raw.entityType.trim().length === 0) {
+          errors.push(`${where}.entityType must be a non-empty string when present.`);
+        } else if (!isSemanticEntityType(raw.entityType.trim())) {
+          errors.push(`${where}.entityType "${raw.entityType.trim()}" is not a canonical entity type.`);
+        }
+        if (raw.concept === undefined) {
+          errors.push(`${where}.entityType requires ${where}.concept.`);
         }
       }
       if (raw.evidence !== undefined && typeof raw.evidence !== "string") {
@@ -139,6 +157,15 @@ export function validatePlan(
         if (!STEP_ROLES.includes(role as (typeof STEP_ROLES)[number])) {
           errors.push(`${sw}.role must be entry, connecting, or aha.`);
         }
+        if (step.concept !== undefined) {
+          const concept = validateConceptField(step.concept, `${sw}.concept`, errors);
+          const eventConcept = event ? eventConcepts.get(event) : undefined;
+          if (concept && eventConcept && concept !== eventConcept) {
+            errors.push(
+              `${sw}.concept "${concept}" conflicts with event "${event}" concept "${eventConcept}".`,
+            );
+          }
+        }
         roles.push(role);
       });
       if (roles.length > 0) {
@@ -156,6 +183,9 @@ export function validatePlan(
       }
     });
   }
+
+  validatePropertyConcepts(plan.propertyConcepts, errors);
+  validateIdentityMap(plan.identityMap, errors);
 
   if (mode === "migrate") {
     const migration = plan.migration;
@@ -207,6 +237,129 @@ export function validatePlan(
   }
 
   return { ok: errors.length === 0, errors, warnings };
+}
+
+function validateConceptField(
+  value: unknown,
+  where: string,
+  errors: string[],
+): string | undefined {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    errors.push(`${where} must be a non-empty canonical concept id.`);
+    return undefined;
+  }
+  const concept = value.trim();
+  if (!isSemanticConcept(concept)) {
+    errors.push(`${where} "${concept}" is not a canonical concept id.`);
+    return undefined;
+  }
+  return concept;
+}
+
+function validatePropertyConcepts(value: unknown, errors: string[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    errors.push("plan.propertyConcepts must be an array when present.");
+    return;
+  }
+  if (value.length > MAX_PROPERTY_CONCEPTS) {
+    errors.push(`plan.propertyConcepts must have at most ${MAX_PROPERTY_CONCEPTS} entries.`);
+  }
+  const seen = new Set<string>();
+  value.forEach((raw, index) => {
+    const where = `propertyConcepts[${index}]`;
+    if (!isRecord(raw)) {
+      errors.push(`${where} must be an object.`);
+      return;
+    }
+    if (raw.event !== undefined) {
+      if (typeof raw.event !== "string" || raw.event.trim().length === 0) {
+        errors.push(`${where}.event must be a non-empty string when present.`);
+      } else if (raw.event.trim().length > 256) {
+        errors.push(`${where}.event must be at most 256 characters.`);
+      }
+    }
+    const property = typeof raw.property === "string" ? raw.property.trim() : "";
+    if (!property) {
+      errors.push(`${where}.property must be a non-empty string.`);
+    } else if (property.length > 128) {
+      errors.push(`${where}.property must be at most 128 characters.`);
+    }
+    if (raw.concept === undefined) {
+      errors.push(`${where}.concept must be a non-empty canonical concept id.`);
+    } else {
+      validateConceptField(raw.concept, `${where}.concept`, errors);
+    }
+    if (raw.unit !== undefined) {
+      if (typeof raw.unit !== "string" || raw.unit.trim().length === 0) {
+        errors.push(`${where}.unit must be a non-empty string when present.`);
+      } else if (raw.unit.trim().length > 64) {
+        errors.push(`${where}.unit must be at most 64 characters.`);
+      }
+    }
+    if (property) {
+      const event = typeof raw.event === "string" ? raw.event.trim() : "";
+      const key = `${event}\u0000${property}`;
+      if (seen.has(key)) {
+        errors.push(`Duplicate property concept for "${property}"${event ? ` on ${event}` : ""}.`);
+      }
+      seen.add(key);
+    }
+  });
+}
+
+function validateIdentityMap(value: unknown, errors: string[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    errors.push("plan.identityMap must be an array when present.");
+    return;
+  }
+  if (value.length > MAX_IDENTITY_LINKS) {
+    errors.push(`plan.identityMap must have at most ${MAX_IDENTITY_LINKS} entries.`);
+  }
+  const seen = new Set<string>();
+  value.forEach((raw, index) => {
+    const where = `identityMap[${index}]`;
+    if (!isRecord(raw)) {
+      errors.push(`${where} must be an object.`);
+      return;
+    }
+    const entityType =
+      typeof raw.entityType === "string" ? raw.entityType.trim() : "";
+    if (!entityType) {
+      errors.push(`${where}.entityType must be a non-empty string.`);
+    } else if (!isSemanticEntityType(entityType)) {
+      errors.push(`${where}.entityType "${entityType}" is not a canonical entity type.`);
+    }
+    const sourceField =
+      typeof raw.sourceField === "string" ? raw.sourceField.trim() : "";
+    if (!sourceField) {
+      errors.push(`${where}.sourceField must be a non-empty string.`);
+    } else if (sourceField.length > 64) {
+      errors.push(`${where}.sourceField must be at most 64 characters.`);
+    }
+    if (raw.targetField !== undefined) {
+      if (typeof raw.targetField !== "string" || raw.targetField.trim().length === 0) {
+        errors.push(`${where}.targetField must be a non-empty string when present.`);
+      } else if (raw.targetField.trim().length > 64) {
+        errors.push(`${where}.targetField must be at most 64 characters.`);
+      }
+    }
+    if (raw.notes !== undefined) {
+      if (typeof raw.notes !== "string") {
+        errors.push(`${where}.notes must be a string when present.`);
+      } else if (raw.notes.trim().length > 500) {
+        errors.push(`${where}.notes must be at most 500 characters.`);
+      }
+    }
+    if (entityType && sourceField) {
+      const key = `${entityType}\u0000${sourceField}`;
+      if (seen.has(key)) {
+        errors.push(`Duplicate identity link for "${entityType}:${sourceField}".`);
+      }
+      seen.add(key);
+    }
+  });
 }
 
 function validateHints(

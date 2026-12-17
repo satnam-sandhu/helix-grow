@@ -308,6 +308,86 @@ test("critic pairs outcome events by explicit action key and common success verb
   assert.equal(critic.passed, true);
 });
 
+
+test("semantic fields validate against the ontology and stay optional", () => {
+  const plan = strongPlan();
+  plan.events[0].concept = "visit";
+  plan.events[0].entityType = "visitor";
+  plan.events[1].concept = "activation";
+  plan.events[1].entityType = "user";
+  plan.events[2].concept = "activation";
+  plan.events[2].entityType = "user";
+  plan.funnels[0].steps[0].concept = "visit";
+  plan.funnels[0].steps[1].concept = "activation";
+  plan.propertyConcepts = [
+    { event: "saw_answer", property: "model", concept: "activation", unit: "model" },
+  ];
+  plan.identityMap = [
+    { entityType: "user", sourceField: "person_id", targetField: "entity_id", notes: "canonical" },
+  ];
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, true, validation.errors.join("\n"));
+});
+
+test("unknown concepts, entity types, and conflicting step concepts are rejected", () => {
+  const unknownConcept = strongPlan();
+  unknownConcept.events[0].concept = "not_a_concept";
+  const badConcept = validatePlan(unknownConcept);
+  assert.equal(badConcept.ok, false);
+  assert.ok(badConcept.errors.some((error) => /not a canonical concept id/.test(error)));
+
+  const unknownEntity = strongPlan();
+  unknownEntity.events[0].concept = "visit";
+  unknownEntity.events[0].entityType = "alien";
+  const badEntity = validatePlan(unknownEntity);
+  assert.equal(badEntity.ok, false);
+  assert.ok(badEntity.errors.some((error) => /not a canonical entity type/.test(error)));
+
+  const conflict = strongPlan();
+  conflict.events[0].concept = "visit";
+  conflict.funnels[0].steps[0].concept = "signup";
+  const badConflict = validatePlan(conflict);
+  assert.equal(badConflict.ok, false);
+  assert.ok(badConflict.errors.some((error) => /conflicts with event "opened_app"/.test(error)));
+
+  const entityWithoutConcept = strongPlan();
+  entityWithoutConcept.events[0].entityType = "visitor";
+  const badPair = validatePlan(entityWithoutConcept);
+  assert.equal(badPair.ok, false);
+  assert.ok(badPair.errors.some((error) => /entityType requires/.test(error)));
+});
+
+test("semantic property concepts and identity maps reject unknown values and duplicates", () => {
+  const plan = strongPlan();
+  plan.propertyConcepts = [
+    { event: "saw_answer", property: "amount", concept: "not_a_concept" },
+    { property: "", concept: "revenue" },
+    { property: "amount", concept: "revenue" },
+    { property: "amount", concept: "revenue" },
+  ];
+  plan.identityMap = [
+    { entityType: "alien", sourceField: "person_id" },
+    { entityType: "user", sourceField: "" },
+    { entityType: "user", sourceField: "person_id" },
+    { entityType: "user", sourceField: "person_id" },
+  ];
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, false);
+  const joined = validation.errors.join("\n");
+  assert.match(joined, /propertyConcepts\[0\]\.concept/);
+  assert.match(joined, /propertyConcepts\[1\]\.property/);
+  assert.match(joined, /Duplicate property concept/);
+  assert.match(joined, /identityMap\[0\]\.entityType/);
+  assert.match(joined, /identityMap\[1\]\.sourceField/);
+  assert.match(joined, /Duplicate identity link/);
+});
+
+test("legacy plans without semantic fields validate without semantic warnings", () => {
+  const validation = validatePlan(strongPlan());
+  assert.equal(validation.ok, true);
+  assert.deepEqual(validation.warnings, []);
+});
+
 test("the structural critic fails hard validation errors immediately", () => {
   const critic = criticScorePlan({ mode: "instrument", events: [], funnels: [] });
   assert.equal(critic.passed, false);
