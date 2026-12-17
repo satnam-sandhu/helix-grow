@@ -114,6 +114,23 @@ test("coverage remediation brief names only the missing events and reuses the ex
   assert.match(brief, /Do not create summary, verification, migration, checklist, or architecture/);
 });
 
+test("coverage remediation brief includes concrete validation errors from the previous pass", () => {
+  const brief = coverageFixBrief({
+    framework: "vite",
+    events,
+    pass: 1,
+    totalPasses: 2,
+    validationErrors: [
+      "typecheck: typecheck failed (npm run typecheck --silent exited 1).\nsrc/app.ts(4,2): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "lint: lint failed (npm run lint --silent exited 1).",
+    ],
+  });
+  assert.match(brief, /previous pass failed validation/);
+  assert.match(brief, /1\. typecheck: typecheck failed/);
+  assert.match(brief, /TS2322/);
+  assert.match(brief, /2\. lint: lint failed/);
+});
+
 test("migration install brief adds approved events that are not tracked yet", () => {
   const brief = installBrief({
     mode: "migrate",

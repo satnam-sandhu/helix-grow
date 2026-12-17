@@ -694,9 +694,9 @@ test("init fails track when approved events have no tracking calls after remedia
   assert.match(body.error, /did not add tracking calls/);
   assert.match(body.error, /opened_app/);
   assert.match(body.error, /saw_answer/);
-  assert.equal(trackPrompts.length, 3);
+  assert.match(body.error, /2 consecutive round\(s\) made no progress/);
+  assert.equal(trackPrompts.length, 2);
   assert.match(trackPrompts[1], /remediation pass 1 of 2/);
-  assert.match(trackPrompts[2], /remediation pass 2 of 2/);
   const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
   assert.equal(checkpoint.runs[0].completed.includes("track"), false);
 });
@@ -800,6 +800,366 @@ test("init uses the second remediation pass when one pass is not enough", async 
   assert.match(trackPrompts[2], /1\. saw_answer on \/chat/);
   const checkpoint = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"));
   assert.equal(checkpoint.runs[0].completed.includes("track"), true);
+});
+
+test("init stops tracking after the maximum number of rounds", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-max-rounds-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Three events.",
+      events: [
+        { name: "opened_app", route: "/", journey: "/", why: "Open." },
+        { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+        { name: "third_action", route: "/chat", journey: "/ -> /chat", why: "Third." },
+      ],
+      funnels: [sampleFunnel("opened_app", "saw_answer")],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "instrumentation",
+          id: "instrumentation",
+          projectId: "proj_1",
+          completed: ["plan", "journey", "funnels"],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "Saved map",
+        },
+      ],
+    }),
+  );
+  let trackCalls = 0;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {
+      PATH: "/usr/bin",
+      GROW_TRACK_MAX_ROUNDS: "2",
+      GROW_TRACK_MAX_STALLED_ROUNDS: "5",
+    },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) return { code: 1 };
+      if (command === "opencode") {
+        trackCalls += 1;
+        writeTrackingSource(
+          options.cwd,
+          trackCalls === 1 ? ["opened_app"] : ["opened_app", "saw_answer"],
+        );
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /maximum tracking rounds reached \(2\)/);
+  assert.match(body.error, /third_action/);
+  assert.equal(trackCalls, 2);
+});
+
+test("init stops tracking when an event reaches the maximum attempts", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-max-attempts-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  let trackCalls = 0;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin", GROW_TRACK_MAX_EVENT_ATTEMPTS: "1" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        fs.rmSync(path.join(options.cwd, "src", "grow-analytics.ts"), { force: true });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackCalls += 1;
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.match(body.error, /maximum event attempts \(1\)/);
+  assert.match(body.error, /opened_app/);
+  assert.match(body.error, /saw_answer/);
+  assert.equal(trackCalls, 1);
+});
+
+test("init stops tracking after consecutive OpenCode failures", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-opencode-failures-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  let trackCalls = 0;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin", GROW_TRACK_MAX_OPENCODE_FAILURES: "2" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        fs.rmSync(path.join(options.cwd, "src", "grow-analytics.ts"), { force: true });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackCalls += 1;
+        return { code: 1, stdout: "track failure log" };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.match(body.error, /^OpenCode exited 1\. /);
+  assert.match(body.error, /OpenCode failed 2 consecutive time\(s\)/);
+  assert.equal(trackCalls, 2);
+});
+
+test("init repairs a track pass that fails repo validation", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-validate-repair-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", scripts: { typecheck: "tsc --noEmit" } }),
+  );
+  const trackPrompts = [];
+  const npmCalls = [];
+  let typecheckCalls = 0;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackPrompts.push(String(args.at(-1)));
+        writeTrackingSource(options.cwd, ["opened_app", "saw_answer"]);
+        return { code: 0 };
+      }
+      if (command === "npm") {
+        npmCalls.push(args);
+        if (args[0] === "run" && args[1] === "typecheck") {
+          typecheckCalls += 1;
+          if (typecheckCalls === 1) {
+            return {
+              code: 1,
+              stderr:
+                "src/app.ts(1,1): error TS2322: Type 'string' is not assignable to type 'number'.",
+            };
+          }
+        }
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.equal(trackPrompts.length, 2);
+  assert.deepEqual(
+    npmCalls.filter((args) => args[0] === "run"),
+    [
+      ["run", "typecheck", "--silent"],
+      ["run", "typecheck", "--silent"],
+    ],
+  );
+  assert.match(trackPrompts[1], /remediation pass 1 of 2/);
+  assert.match(trackPrompts[1], /typecheck/);
+  assert.match(trackPrompts[1], /TS2322/);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.equal(checkpoint.runs[0].completed.includes("track"), true);
+});
+
+test("init stops track when OpenCode edits the approved plan file", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-plan-tamper-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  let trackCalls = 0;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackCalls += 1;
+        const planPath = path.join(options.cwd, ".helix", "grow-plan.json");
+        const raw = JSON.parse(fs.readFileSync(planPath, "utf8"));
+        raw.summary = "Tampered after approval.";
+        fs.writeFileSync(planPath, JSON.stringify(raw));
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /Plan file changed after approval/);
+  assert.equal(trackCalls, 1);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.equal(checkpoint.runs[0].completed.includes("track"), false);
+});
+
+test("init saves trackedEvents checkpoint after each verified batch", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-tracked-checkpoint-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  let trackCalls = 0;
+  let seenBeforeSecondPass = null;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        fs.rmSync(path.join(options.cwd, "src", "grow-analytics.ts"), { force: true });
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackCalls += 1;
+        if (trackCalls === 2) {
+          const saved = JSON.parse(
+            fs.readFileSync(path.join(options.cwd, ".helix/grow-checkpoint.json"), "utf8"),
+          );
+          seenBeforeSecondPass = saved.runs[0].trackedEvents;
+        }
+        writeTrackingSource(
+          options.cwd,
+          trackCalls === 1 ? ["opened_app"] : ["opened_app", "saw_answer"],
+        );
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.deepEqual(seenBeforeSecondPass, ["opened_app"]);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.equal(checkpoint.runs[0].completed.includes("track"), true);
+  assert.deepEqual(checkpoint.runs[0].trackedEvents, ["opened_app", "saw_answer"]);
 });
 
 test("init refreshes the bearer token on 401 and retries the saved journey", async () => {

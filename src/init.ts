@@ -379,6 +379,7 @@ export function coverageFixBrief(input: {
   events: readonly PlanEvent[];
   pass?: number;
   totalPasses?: number;
+  validationErrors?: string[];
 }): string {
   const next =
     input.framework === "next"
@@ -389,9 +390,20 @@ export function coverageFixBrief(input: {
       ? `This is remediation pass ${input.pass} of ${input.totalPasses}.`
       : "";
   const count = input.events.length;
+  const validationErrors = (input.validationErrors ?? []).filter(
+    (error) => typeof error === "string" && error.trim().length > 0,
+  );
+  const validationLines =
+    validationErrors.length > 0
+      ? [
+          "The previous pass failed validation. Fix every concrete error below before you finish:",
+          ...validationErrors.map((error, index) => `${index + 1}. ${error}`),
+        ]
+      : [];
   return [
     "This repository is already instrumented with @helix/cauldron, but the approved plan events below still have no real tracking call in application source.",
     passLine,
+    ...validationLines,
     "Do not reinstall the SDK, create a second client, or replace existing working calls. Reuse the existing client or tracking wrapper already in this repository.",
     `There are ${count} missing approved event${count === 1 ? "" : "s"}. Work through the numbered list below one event at a time, add every one, then re-read this list and verify all ${count} appear in actual tracking calls before you finish. Do not stop after the first few.`,
     "For each missing event below, find the exact user-action or error surface from its route, journey, and why, edit the file that handles that action or error, and add one real tracking call there using the existing wrapper (trackEvent) or client.track with the exact approved event name.",

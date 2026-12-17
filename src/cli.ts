@@ -52,6 +52,13 @@ import { scanRepoEvidence } from "./repo-scan.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
 import { partitionPlanEvents } from "./event-batches.js";
+import { createPlanGuard } from "./plan-integrity.js";
+import {
+  formatValidationFailure,
+  snapshotSourceFiles,
+  validateBatch,
+  validateFinalScripts,
+} from "./validate-ladder.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
 import { refreshSession } from "./session-refresh.js";
@@ -582,44 +589,58 @@ const INIT_STEPS = [
   { id: "first event", label: "Waiting for the first event" },
 ];
 
-const MAX_EVENT_REMEDIATION_PASSES = 2;
+const FALLBACK_TRACK_LIMITS = {
+  batchSize: 10,
+  maxRounds: 3,
+  maxStalledRounds: 2,
+  maxEventAttempts: 3,
+  maxOpenCodeFailures: 2,
+  maxDurationMs: 2700000,
+};
 
-async function ensurePlanEventsTracked(input: {
-  dir: string;
-  env: NodeJS.ProcessEnv;
-  events: InstrumentationPlan["events"];
-  framework: string;
-  launch: ReturnType<typeof readOpenCodeLaunch>;
-  token: string;
-  spawnCommand: SpawnCommand;
-}): Promise<string[]> {
-  let missing = missingPlanEvents(input.dir, input.events);
-  if (missing.length === 0) return [];
-  for (let pass = 1; pass <= MAX_EVENT_REMEDIATION_PASSES && missing.length > 0; pass += 1) {
-    const missingEvents = input.events.filter((event) => missing.includes(event.name));
-    const retried = await launchOpenCode({
-      cwd: input.dir,
-      env: input.env,
-      model: input.launch.model,
-      providers: input.launch.providers,
-      apiKeyEnv: input.launch.apiKeyEnv,
-      clearEnv: input.launch.clearEnv,
-      token: input.token,
-      stage: "track",
-      prompt: coverageFixBrief({
-        framework: input.framework,
-        events: missingEvents,
-        pass,
-        totalPasses: MAX_EVENT_REMEDIATION_PASSES,
-      }),
-      spawnCommand: input.spawnCommand,
-    });
-    if (retried.code !== 0) {
-      throw new LoggedError(`OpenCode exited ${retried.code}.`, toolLog(retried));
-    }
-    missing = missingPlanEvents(input.dir, input.events);
+type TrackLimits = typeof FALLBACK_TRACK_LIMITS;
+
+function positiveInt(value: unknown, fallback: number): number {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
   }
-  return missing;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return fallback;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+  }
+  return fallback;
+}
+
+function resolveTrackLimits(dir: string, env: NodeJS.ProcessEnv): TrackLimits {
+  const policy = resolvePolicy(dir).gates.track;
+  return {
+    batchSize: positiveInt(
+      env.GROW_TRACK_BATCH_SIZE,
+      positiveInt(policy.batchSize, FALLBACK_TRACK_LIMITS.batchSize),
+    ),
+    maxRounds: positiveInt(
+      env.GROW_TRACK_MAX_ROUNDS,
+      positiveInt(policy.maxRounds, FALLBACK_TRACK_LIMITS.maxRounds),
+    ),
+    maxStalledRounds: positiveInt(
+      env.GROW_TRACK_MAX_STALLED_ROUNDS,
+      positiveInt(policy.maxStalledRounds, FALLBACK_TRACK_LIMITS.maxStalledRounds),
+    ),
+    maxEventAttempts: positiveInt(
+      env.GROW_TRACK_MAX_EVENT_ATTEMPTS,
+      positiveInt(policy.maxEventAttempts, FALLBACK_TRACK_LIMITS.maxEventAttempts),
+    ),
+    maxOpenCodeFailures: positiveInt(
+      env.GROW_TRACK_MAX_OPENCODE_FAILURES,
+      positiveInt(policy.maxOpenCodeFailures, FALLBACK_TRACK_LIMITS.maxOpenCodeFailures),
+    ),
+    maxDurationMs: positiveInt(
+      env.GROW_TRACK_MAX_MS,
+      positiveInt(policy.maxDurationMs, FALLBACK_TRACK_LIMITS.maxDurationMs),
+    ),
+  };
 }
 
 function orderPlanEvents(plan: InstrumentationPlan): PlanEvent[] {
@@ -658,14 +679,117 @@ async function instrumentPlanEvents(input: {
   alreadyTracked?: string[];
   onBatchComplete?: (names: string[]) => void;
 }): Promise<void> {
+  const limits = resolveTrackLimits(input.dir, input.env);
+  const planGuard = createPlanGuard(input.dir, input.plan);
+  planGuard.assert();
+  const startedAt = Date.now();
+  const ordered = orderPlanEvents(input.plan);
+  const planNames = ordered.map((event) => event.name);
   const tracked = new Set(input.alreadyTracked ?? []);
-  const remaining = orderPlanEvents(input.plan).filter((event) => !tracked.has(event.name));
-  const batches = partitionPlanEvents(remaining, { maxBatchSize: 10 });
-  const hadProgress = tracked.size > 0;
-  for (let index = 0; index < batches.length; index += 1) {
-    const batch = batches[index];
-    const prompt =
-      !hadProgress && index === 0
+  const hadCheckpointProgress = tracked.size > 0;
+  const attempts = new Map<string, number>();
+  let consecutiveOpenCodeFailures = 0;
+  let lastOpenCodeError: string | null = null;
+  let lastOpenCodeLog = "";
+  let pendingValidationErrors: string[] | undefined;
+  let lastValidationErrors: string[] = [];
+  let everLaunched = false;
+  let ranBatchValidation = false;
+  let completed = false;
+  let breakerReason = "";
+  let finalRound = 1;
+  let forcedRemediation = false;
+  let stalledRounds = 0;
+
+  const stopMessage = (round: number, reason: string): string => {
+    const missing = missingPlanEvents(input.dir, input.plan.events);
+    const parts: string[] = [];
+    if (lastOpenCodeError) parts.push(lastOpenCodeError);
+    if (missing.length > 0) {
+      parts.push(
+        `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
+      );
+    }
+    parts.push(`Stopped after ${round} round(s): ${reason.replace(/\.+$/, "")}.`);
+    if (lastValidationErrors.length > 0) {
+      parts.push(`Last validation errors: ${lastValidationErrors.join("; ")}.`);
+    }
+    return parts.join(" ");
+  };
+
+  for (let round = 1; round <= limits.maxRounds; round += 1) {
+    finalRound = round;
+    planGuard.assert();
+    const missingNow = new Set(missingPlanEvents(input.dir, input.plan.events));
+    for (const name of [...tracked]) {
+      if (missingNow.has(name)) tracked.delete(name);
+    }
+    let remaining = ordered.filter((event) => !tracked.has(event.name));
+    if (forcedRemediation) remaining = ordered;
+
+    if (remaining.length === 0) {
+      const missingAll = missingPlanEvents(input.dir, input.plan.events);
+      if (
+        missingAll.length === 0 &&
+        !lastOpenCodeError &&
+        !(pendingValidationErrors && pendingValidationErrors.length > 0)
+      ) {
+        const finalFailures = await validateFinalScripts({
+          dir: input.dir,
+          env: input.env,
+          spawnCommand: input.spawnCommand,
+          includeBatchScripts: !ranBatchValidation,
+        });
+        if (finalFailures.length === 0) {
+          completed = true;
+          break;
+        }
+        const formatted = finalFailures.map(formatValidationFailure);
+        lastValidationErrors = formatted;
+        pendingValidationErrors = formatted;
+        forcedRemediation = true;
+      } else if (lastOpenCodeError) {
+        breakerReason = "OpenCode failed";
+        break;
+      }
+    }
+
+    const batches = partitionPlanEvents(
+      forcedRemediation ? ordered : remaining,
+      { maxBatchSize: limits.batchSize },
+    );
+    forcedRemediation = false;
+    let madeProgress = false;
+    let stop = false;
+
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      if (Date.now() - startedAt >= limits.maxDurationMs) {
+        breakerReason = `time budget exceeded (${Math.floor((Date.now() - startedAt) / 1000)}s)`;
+        stop = true;
+        break;
+      }
+      const batch = batches[batchIndex];
+      const exhausted = batch.events
+        .filter(
+          (event) =>
+            (attempts.get(event.name) ?? 0) >= limits.maxEventAttempts &&
+            missingPlanEvents(input.dir, [event]).length > 0,
+        )
+        .map((event) => event.name);
+      if (exhausted.length > 0) {
+        breakerReason = `maximum event attempts (${limits.maxEventAttempts}) reached for ${exhausted.join(", ")}`;
+        stop = true;
+        break;
+      }
+      for (const event of batch.events) {
+        attempts.set(event.name, (attempts.get(event.name) ?? 0) + 1);
+      }
+      const firstPassEver =
+        !everLaunched &&
+        !hadCheckpointProgress &&
+        round === 1 &&
+        batchIndex === 0;
+      const prompt = firstPassEver
         ? installBrief({
             mode: input.plan.mode,
             migration: input.plan.migration,
@@ -678,45 +802,135 @@ async function instrumentPlanEvents(input: {
         : coverageFixBrief({
             framework: input.framework,
             events: batch.events,
+            pass: round - 1,
+            totalPasses: Math.max(1, limits.maxRounds - 1),
+            validationErrors: pendingValidationErrors,
           });
-    const result = await launchOpenCode({
-      cwd: input.dir,
-      env: input.env,
-      model: input.launch.model,
-      providers: input.launch.providers,
-      apiKeyEnv: input.launch.apiKeyEnv,
-      clearEnv: input.launch.clearEnv,
-      token: input.token,
-      stage: "track",
-      prompt,
-      spawnCommand: input.spawnCommand,
-    });
-    if (result.code !== 0) {
-      throw new LoggedError(`OpenCode exited ${result.code}.`, toolLog(result));
+      const alreadyCovered = missingPlanEvents(input.dir, batch.events).length === 0;
+      const before = snapshotSourceFiles(input.dir);
+      everLaunched = true;
+      const result = await launchOpenCode({
+        cwd: input.dir,
+        env: input.env,
+        model: input.launch.model,
+        providers: input.launch.providers,
+        apiKeyEnv: input.launch.apiKeyEnv,
+        clearEnv: input.launch.clearEnv,
+        token: input.token,
+        stage: "track",
+        prompt,
+        spawnCommand: input.spawnCommand,
+      });
+      planGuard.assert();
+      if (result.code !== 0) {
+        lastOpenCodeError = `OpenCode exited ${result.code}.`;
+        lastOpenCodeLog = toolLog(result);
+        consecutiveOpenCodeFailures += 1;
+        if (consecutiveOpenCodeFailures >= limits.maxOpenCodeFailures) {
+          breakerReason = `OpenCode failed ${consecutiveOpenCodeFailures} consecutive time(s)`;
+          stop = true;
+          break;
+        }
+        continue;
+      }
+      consecutiveOpenCodeFailures = 0;
+      ranBatchValidation = true;
+      const validation = await validateBatch({
+        dir: input.dir,
+        env: input.env,
+        spawnCommand: input.spawnCommand,
+        events: batch.events,
+        before,
+        alreadyCovered,
+      });
+      if (!validation.ok) {
+        const formatted = validation.failures.map(formatValidationFailure);
+        lastValidationErrors = formatted;
+        pendingValidationErrors = formatted;
+        const coverageOnly =
+          validation.failures.length > 0 &&
+          validation.failures.every((failure) => failure.step === "coverage");
+        if (coverageOnly) {
+          const newlyCovered: string[] = [];
+          for (const event of batch.events) {
+            if (tracked.has(event.name)) continue;
+            if (missingPlanEvents(input.dir, [event]).length === 0) {
+              tracked.add(event.name);
+              newlyCovered.push(event.name);
+            }
+          }
+          if (newlyCovered.length > 0) {
+            madeProgress = true;
+            input.onBatchComplete?.(newlyCovered);
+          }
+        }
+        continue;
+      }
+      lastOpenCodeError = null;
+      lastOpenCodeLog = "";
+      pendingValidationErrors = undefined;
+      lastValidationErrors = [];
+      const newlyVerified: string[] = [];
+      for (const event of batch.events) {
+        if (!tracked.has(event.name)) {
+          tracked.add(event.name);
+          newlyVerified.push(event.name);
+        }
+      }
+      madeProgress = true;
+      if (newlyVerified.length > 0) input.onBatchComplete?.(newlyVerified);
     }
-    const missing = await ensurePlanEventsTracked({
-      dir: input.dir,
-      env: input.env,
-      events: batch.events,
-      framework: input.framework,
-      launch: input.launch,
-      token: input.token,
-      spawnCommand: input.spawnCommand,
-    });
-    if (missing.length > 0) {
-      throw new LoggedError(
-        `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
-      );
+
+    if (stop && breakerReason) break;
+
+    const missingAll = missingPlanEvents(input.dir, input.plan.events);
+    const trackedAll = planNames.every((name) => tracked.has(name));
+    if (
+      missingAll.length === 0 &&
+      trackedAll &&
+      !lastOpenCodeError &&
+      !(pendingValidationErrors && pendingValidationErrors.length > 0)
+    ) {
+      const finalFailures = await validateFinalScripts({
+        dir: input.dir,
+        env: input.env,
+        spawnCommand: input.spawnCommand,
+        includeBatchScripts: !ranBatchValidation,
+      });
+      if (finalFailures.length === 0) {
+        completed = true;
+        break;
+      }
+      const formatted = finalFailures.map(formatValidationFailure);
+      lastValidationErrors = formatted;
+      pendingValidationErrors = formatted;
+      forcedRemediation = true;
     }
-    for (const event of batch.events) tracked.add(event.name);
-    input.onBatchComplete?.(batch.events.map((event) => event.name));
+
+    if (Date.now() - startedAt >= limits.maxDurationMs) {
+      breakerReason = `time budget exceeded (${Math.floor((Date.now() - startedAt) / 1000)}s)`;
+      break;
+    }
+    if (madeProgress) {
+      stalledRounds = 0;
+    } else {
+      stalledRounds += 1;
+      if (stalledRounds >= limits.maxStalledRounds) {
+        breakerReason = `${stalledRounds} consecutive round(s) made no progress`;
+        break;
+      }
+    }
+    if (round >= limits.maxRounds) {
+      breakerReason = `maximum tracking rounds reached (${limits.maxRounds})`;
+      break;
+    }
   }
-  const missing = missingPlanEvents(input.dir, input.plan.events);
-  if (missing.length > 0) {
-    throw new LoggedError(
-      `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
-    );
-  }
+
+  if (completed) return;
+  throw new LoggedError(
+    stopMessage(finalRound, breakerReason || "tracking stopped"),
+    lastOpenCodeLog,
+  );
 }
 
 async function init(
