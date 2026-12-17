@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./plan.js";
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
 
 export const SDK_PACKAGE = "@helix/cauldron";
-export const SDK_SPEC = "file:.helix/cauldron";
+export const SDK_VERSION = "0.1.0";
+export const SDK_SPEC = `${SDK_PACKAGE}@${SDK_VERSION}`;
 export const SDK_SPEC_ENV = "HELIX_CAULDRON_SDK_SPEC";
 export const ENV_FILE = ".env.local";
 
@@ -19,10 +19,6 @@ export type SpawnCommand = (
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
 ) => Promise<SpawnResult>;
-
-export function vendorDir(): string {
-  return fileURLToPath(new URL("../vendor/cauldron", import.meta.url));
-}
 
 export function installRoot(flag: string | undefined, cwd: string): string {
   const requested = flag?.trim();
@@ -64,19 +60,13 @@ export function addFileDependency(
 }
 
 /**
- * The dependency spec written into package.json. The vendored copy is the
- * default because @helix/cauldron is not on npm yet; HELIX_CAULDRON_SDK_SPEC
- * takes a published version ("@helix/cauldron@0.2.0"), a tarball, or another
- * file: path the moment one exists.
+ * The dependency spec written into package.json. HELIX_CAULDRON_SDK_SPEC
+ * overrides the pinned published version with another version, a tarball, or
+ * a file: path.
  */
 export function sdkSpec(env: NodeJS.ProcessEnv = process.env): string {
   const override = env[SDK_SPEC_ENV]?.trim();
   return override && override.length > 0 ? override : SDK_SPEC;
-}
-
-/** True when the spec means "the copy this CLI vendors into .helix/cauldron". */
-export function usesVendoredSdk(spec: string): boolean {
-  return spec === SDK_SPEC;
 }
 
 /** Whether package.json already points @helix/cauldron at this spec. */
@@ -292,9 +282,7 @@ export function installBrief(input: {
 }): string {
   const names = envNames(input.framework);
   const spec = input.sdkSpec?.trim() || SDK_SPEC;
-  const sdkSource = usesVendoredSdk(spec)
-    ? "The package @helix/cauldron is already on disk at .helix/cauldron and package.json depends on file:.helix/cauldron."
-    : `package.json already depends on ${SDK_PACKAGE} at ${spec}, which is installed.`;
+  const sdkSource = `package.json already depends on ${SDK_PACKAGE} at ${spec}, which is installed.`;
   const next =
     input.framework === "next"
       ? "This is a Next.js app. Add @helix/cauldron to transpilePackages if the bundler will not compile the local package.\n"
@@ -421,14 +409,6 @@ export function coverageFixBrief(input: {
   ]
     .filter((line) => line.length > 0)
     .join("\n");
-}
-
-export function copySdk(targetDir: string, sourceDir: string): void {
-  const dest = path.join(targetDir, ".helix", "cauldron");
-  fs.mkdirSync(dest, { recursive: true });
-  for (const name of ["package.json", "cauldron.ts"]) {
-    fs.copyFileSync(path.join(sourceDir, name), path.join(dest, name));
-  }
 }
 
 export function writeProjectEnv(targetDir: string, key: string, host: string, names: EnvNames = envNames("node")): void {

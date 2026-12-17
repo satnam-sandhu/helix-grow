@@ -69,8 +69,6 @@ import { HELP, VERSION } from "./help.js";
 import { refreshSession } from "./session-refresh.js";
 import {
   ENV_FILE,
-  SDK_SPEC,
-  copySdk,
   coverageFixBrief,
   defaultSpawn,
   detectFramework,
@@ -84,8 +82,6 @@ import {
   sdkDeclared,
   sdkSpec,
   staleIngestHost,
-  usesVendoredSdk,
-  vendorDir,
   writePackageDependency,
   writeProjectEnv,
   type InstallCommand,
@@ -107,7 +103,6 @@ export type RunOptions = {
   lookupBin?: (name: string) => Promise<string | null>;
   openBrowser?: (url: string) => Promise<void>;
   spawnCommand?: SpawnCommand;
-  sdkDir?: string;
   prompt?: (question: string) => Promise<string>;
   reporter?: RunReporter;
 };
@@ -1323,7 +1318,6 @@ async function init(
       shouldInstall = !completed.has("install");
     } else {
       view.start("sdk");
-      if (usesVendoredSdk(spec)) copySdk(dir, options.sdkDir ?? vendorDir());
       shouldInstall = writePackageDependency(dir, spec);
       remember("sdk");
       view.done("sdk", frameworkName(framework));
@@ -1978,7 +1972,7 @@ async function experimentImplement(
 
   const spec = sdkSpec(env);
   let shouldInstall = false;
-  const sdkPresent = sdkDeclared(dir, spec) || fs.existsSync(path.join(dir, ".helix", "cauldron", "package.json"));
+  const sdkPresent = sdkDeclared(dir, spec);
   const modulePresent = fs.existsSync(path.join(dir, "node_modules", "@helix", "cauldron"));
   if (completed.has("sdk") && sdkPresent) {
     view.skip("sdk", "Already added");
@@ -1990,7 +1984,6 @@ async function experimentImplement(
       view.skip("sdk", "Already added");
     } else {
       view.start("sdk");
-      if (usesVendoredSdk(spec)) copySdk(dir, options.sdkDir ?? vendorDir());
       shouldInstall = writePackageDependency(dir, spec);
       view.done("sdk", frameworkName(framework));
     }
@@ -2944,9 +2937,9 @@ async function cloudInit(
       return 0;
     }
 
+    const spec = sdkSpec(env);
     view.start("sdk");
-    copySdk(dir, options.sdkDir ?? vendorDir());
-    writePackageDependency(dir);
+    writePackageDependency(dir, spec);
     writeProjectEnv(dir, cauldronKey, ingestUrl, names);
     view.done("sdk", frameworkName(framework));
 
@@ -2972,7 +2965,7 @@ async function cloudInit(
       framework,
       ingestUrl,
       journeyBrief: journey.brief,
-      sdkSpec: SDK_SPEC,
+      sdkSpec: spec,
       launch,
       token: gatewayToken,
       spawnCommand,

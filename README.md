@@ -203,7 +203,7 @@ The CLI ships pointed at the deployed Helix, not at a laptop:
 | --- | --- | --- |
 | Engine API (every command) | `https://helix-engine.wekan.company` | `--api-url <url>`, then `HELIX_API_URL`, then a non-loopback `apiUrl` pinned in `~/.helix/grow.json` |
 | Cauldron ingest (the installed SDK) | `https://helix-cauldron-ingest.wekan.company` | `createClient({ key, host })`, then `CAULDRON_HOST` / `HELIX_CAULDRON_HOST` |
-| SDK dependency spec | `file:.helix/cauldron` (vendored copy) | `HELIX_CAULDRON_SDK_SPEC=@helix/cauldron@<version>`, a tarball URL, or another `file:` path |
+| SDK dependency spec | `@helix/cauldron@0.1.0` | `HELIX_CAULDRON_SDK_SPEC=@helix/cauldron@<version>`, a tarball URL, or a `file:` path |
 
 `grow init` writes the project's `CAULDRON_HOST` into `.env.local` with the key,
 so a customer app follows whichever engine issued the key. The SDK default only
@@ -212,9 +212,9 @@ loopback ingest host (a stale `CAULDRON_INGEST_URL`) gets the hosted endpoint
 instead, and a repository instrumented against a local engine is re-keyed for
 the cloud engine rather than shipped a URL only a laptop can reach.
 
-`@helix/cauldron` is not on npm yet, so the default spec is the copy this CLI
-vendors into `.helix/cauldron`. Publishing moves every install over with
-`HELIX_CAULDRON_SDK_SPEC=@helix/cauldron@<version>` — no code change.
+`@helix/cauldron` is published to npm from
+[helix-cauldron-sdk](https://github.com/satnam-sandhu/helix-cauldron-sdk), and
+the CLI pins a version. `HELIX_CAULDRON_SDK_SPEC` overrides the spec per run.
 
 Local development is an explicit choice per run:
 

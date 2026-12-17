@@ -10,7 +10,6 @@ import {
   sdkDeclared,
   sdkSpec,
   staleIngestHost,
-  usesVendoredSdk,
   writePackageDependency,
 } from "../dist/init.js";
 
@@ -20,15 +19,13 @@ function repo(pkg = {}) {
   return dir;
 }
 
-test("the SDK spec is the vendored copy unless the environment overrides it", () => {
-  assert.equal(sdkSpec({}), "file:.helix/cauldron");
-  assert.equal(sdkSpec({ HELIX_CAULDRON_SDK_SPEC: "  " }), "file:.helix/cauldron");
+test("the SDK spec is the pinned npm version unless the environment overrides it", () => {
+  assert.equal(sdkSpec({}), "@helix/cauldron@0.1.0");
+  assert.equal(sdkSpec({ HELIX_CAULDRON_SDK_SPEC: "  " }), "@helix/cauldron@0.1.0");
   assert.equal(
     sdkSpec({ HELIX_CAULDRON_SDK_SPEC: " @helix/cauldron@0.2.0 " }),
     "@helix/cauldron@0.2.0",
   );
-  assert.equal(usesVendoredSdk("file:.helix/cauldron"), true);
-  assert.equal(usesVendoredSdk("@helix/cauldron@0.2.0"), false);
 });
 
 test("a pinned spec is what package.json records", () => {

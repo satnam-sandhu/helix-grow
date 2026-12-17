@@ -262,7 +262,6 @@ test("init drafts from source when rhumb fails", async () => {
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
@@ -304,7 +303,6 @@ test("init --project selects the project without asking", async () => {
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: async (question) => {
       questions.push(question);
       return approve(question);
@@ -408,7 +406,6 @@ test("init --yes keeps the saved project when several projects are ready", async
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: async (question) => {
       questions.push(question);
       return approve(question);
@@ -656,7 +653,6 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
     fetchImpl,
     lookupBin: async () => "/usr/bin/opencode",
     spawnCommand,
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
 
@@ -667,12 +663,9 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.doesNotMatch(envText, /hx_run/);
   assert.match(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), /\.env\.local/);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  assert.equal(pkg.dependencies["@helix/cauldron"], "file:.helix/cauldron");
+  assert.equal(pkg.dependencies["@helix/cauldron"], "@helix/cauldron@0.1.0");
   assert.equal(pkg.dependencies.next, "15.0.0");
-  assert.equal(
-    JSON.parse(fs.readFileSync(path.join(root, ".helix/cauldron/package.json"), "utf8")).name,
-    "@helix/cauldron",
-  );
+  assert.equal(fs.existsSync(path.join(root, ".helix/cauldron")), false);
   assert.equal(spawned[0].command, "rhumb");
   assert.equal(spawned[0].args.at(-1), "--journey");
   const drafted = spawned.find((call) => call.command === "opencode" && planPrompt(call.args));
@@ -777,7 +770,6 @@ test("init fails track when approved events have no tracking calls after remedia
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -832,7 +824,6 @@ test("init runs one remediation pass for missing approved events", async () => {
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join(""));
@@ -882,7 +873,6 @@ test("init uses the second remediation pass when one pass is not enough", async 
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join(""));
@@ -967,7 +957,6 @@ test("init stops tracking after the maximum number of rounds", async () => {
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -1013,7 +1002,6 @@ test("init stops tracking when an event reaches the maximum attempts", async () 
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -1059,7 +1047,6 @@ test("init stops tracking after consecutive OpenCode failures", async () => {
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -1123,7 +1110,6 @@ test("init repairs a track pass that fails repo validation", async () => {
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
@@ -1182,7 +1168,6 @@ test("init stops track when OpenCode edits the approved plan file", async () => 
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -1242,7 +1227,6 @@ test("init saves trackedEvents checkpoint after each verified batch", async () =
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
@@ -1312,7 +1296,6 @@ test("init refreshes the bearer token on 401 and retries the saved journey", asy
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join(""));
@@ -1356,7 +1339,6 @@ test("init succeeds when expiring the run token fails after instrumentation", as
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join(""));
@@ -1446,7 +1428,6 @@ test("init partitions large plans into surface batches and persists progress", a
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join(""));
@@ -1722,7 +1703,6 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
@@ -1789,7 +1769,6 @@ test("init uses npm when pnpm is missing and package-lock.json is present", asyn
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
@@ -1829,7 +1808,6 @@ test("init installs a Yarn 4 repository without ignore-scripts", async () => {
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
@@ -1867,7 +1845,6 @@ test("init stops when the lockfile's package manager is missing", async () => {
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -1940,7 +1917,6 @@ test("init keeps rival instrumentation and only saves funnels when migration is 
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: async (question) => {
       questions.push(question);
       if (question.startsWith("Select")) return "1";
@@ -2036,7 +2012,6 @@ test("init migrates rival instrumentation and fills gaps when migration is accep
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: async (question) => {
       questions.push(question);
       if (question.startsWith("Select")) return "1";
@@ -2148,7 +2123,6 @@ test("init does not set up analytics when the journey map is refused", async () 
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -2194,7 +2168,6 @@ test("init hides the OpenCode stream and shows the failing step", async () => {
       if (command === "opencode") return { code: 4, stdout: `${log}\nhx_run_testtoken\n` };
       return { code: 0, stdout: "added 1 package\n" };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   const text = io.out.join("");
@@ -2347,7 +2320,6 @@ test("init on a paid organization plans every journey and then instruments", asy
         }),
       };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0);
@@ -2426,7 +2398,6 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(firstCode, 1);
@@ -2451,7 +2422,6 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
       secondSpawned.push({ command, plan: planPrompt(args) });
       return { code: 0, stdout: "added 1 package\n" };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: async (question) => {
       questions.push(question);
       return approve(question);
@@ -2535,7 +2505,6 @@ test("init resumes a saved plan when the journey is already stored", async () =>
       spawned.push({ command, plan: planPrompt(args) });
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: async (question) => {
       questions.push(question);
       return approve(question);
@@ -2595,7 +2564,6 @@ test("init prints catalog ids when funnel upload is ambiguous", async () => {
       if (command === "opencode" && planPrompt(args)) writeDraft(options.cwd);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -3064,7 +3032,6 @@ test("exp implement writes exposure and the metric call for a ready card", async
     lookupBin: async (name) =>
       name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
     spawnCommand: git.spawn,
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
   });
 
   assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
@@ -3076,7 +3043,7 @@ test("exp implement writes exposure and the metric call for a ready card", async
     JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).dependencies[
       "@helix/cauldron"
     ],
-    "file:.helix/cauldron",
+    "@helix/cauldron@0.1.0",
   );
   const plan = JSON.parse(
     fs.readFileSync(path.join(root, ".helix", "grow-experiment-4-plan.json"), "utf8"),
@@ -3120,7 +3087,7 @@ test("exp implement writes exposure and the metric call for a ready card", async
   assert.match(experimentPrompt(implementCall.args), /client\.track\("workspace_created"\)/);
   assert.match(experimentPrompt(implementCall.args), /"control" and "treatment"/);
   assert.match(experimentPrompt(implementCall.args), /FNV-1a/);
-  assert.match(experimentPrompt(implementCall.args), /\.helix\/cauldron/);
+  assert.match(experimentPrompt(implementCall.args), /installed in node_modules/);
   assert.doesNotMatch(experimentPrompt(implementCall.args), /hx_live|hx_run/);
   assert.equal(implementCall.env.ANTHROPIC_API_KEY, "hx_run_testtoken");
   assert.doesNotMatch(JSON.stringify(implementCall.config), /hx_live|hx_run/);
@@ -3395,7 +3362,7 @@ test("exp implement reuses a working Cauldron key instead of minting another", a
   );
   fs.writeFileSync(
     path.join(root, "package.json"),
-    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0", "@helix/cauldron": "@helix/cauldron@0.1.0" } }),
   );
   fs.writeFileSync(
     path.join(root, ".env.local"),
@@ -3455,7 +3422,6 @@ test("exp implement reuses a working Cauldron key instead of minting another", a
       fetchImpl,
       lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
       spawnCommand: git.spawn,
-      sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     },
   );
   assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
@@ -3596,7 +3562,7 @@ test("exp fix applies gaps on a stacked branch and writes result.json", async ()
   assert.ok(String(opencode.args.at(-1)).includes("checkout"));
 });
 
-test("init installs the pinned SDK spec instead of the vendored copy", async () => {
+test("init installs the pinned SDK spec", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-sdk-spec-"));
   const file = path.join(root, "grow.json");
   fs.writeFileSync(
@@ -3628,7 +3594,6 @@ test("init installs the pinned SDK spec instead of the vendored copy", async () 
     fetchImpl: readyFetch(mePayload()),
     lookupBin: async () => "/usr/bin/opencode",
     spawnCommand,
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
 
@@ -3654,7 +3619,7 @@ test("exp implement re-keys a repository that was instrumented against a local e
   );
   fs.writeFileSync(
     path.join(root, "package.json"),
-    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0", "@helix/cauldron": "@helix/cauldron@0.1.0" } }),
   );
   fs.writeFileSync(
     path.join(root, ".env.local"),
@@ -3715,7 +3680,6 @@ test("exp implement re-keys a repository that was instrumented against a local e
       fetchImpl,
       lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
       spawnCommand: git.spawn,
-      sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     },
   );
   assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
@@ -4078,7 +4042,6 @@ test("init passes repository evidence and selected playbook into the plan prompt
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
@@ -4154,7 +4117,6 @@ test("init revises an invalid plan once and succeeds with the corrected JSON", a
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
@@ -4209,7 +4171,6 @@ test("init --plan-only fails after one revision when the plan stays invalid", as
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -4258,7 +4219,6 @@ test("init --plan-only passes a strong plan and writes only plan artifacts, keys
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
@@ -4349,7 +4309,6 @@ test("init --plan-only rejects a below-threshold plan with critic findings after
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -4395,7 +4354,6 @@ test("init --apply refuses a missing approved plan before any planning or edits"
       spawned.push(command);
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 1);
@@ -4458,7 +4416,6 @@ test("init --apply refuses a tampered plan hash, failing critic, and mismatched 
         spawned.push(command);
         return { code: 0 };
       },
-      sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
       prompt: approve,
     });
     return { code, spawned, fetchImpl, io, body: JSON.parse(io.out.join("")) };
@@ -4569,7 +4526,6 @@ test("init --apply continues from a valid approved plan without running the plan
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
@@ -4624,7 +4580,6 @@ test("init --json reports structured plan metadata and track summary", async () 
       }
       return { code: 0 };
     },
-    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
     prompt: approve,
   });
   assert.equal(code, 0, io.out.join("") + io.err.join(""));

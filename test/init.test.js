@@ -45,15 +45,15 @@ test("install brief keeps the Next.js identify client side", () => {
   assert.match(brief, /client component after the session resolves/);
 });
 
-test("install brief describes the vendored copy by default", () => {
+test("install brief names the pinned npm package by default", () => {
   const brief = installBrief({
     framework: "vite",
     ingestUrl: "https://cauldron.test",
     journey: "",
     events,
   });
-  assert.match(brief, /already on disk at \.helix\/cauldron/);
-  assert.match(brief, /file:\.helix\/cauldron/);
+  assert.match(brief, /depends on @helix\/cauldron at @helix\/cauldron@0\.1\.0/);
+  assert.doesNotMatch(brief, /already on disk/);
 });
 
 test("install brief names the published spec when one is pinned", () => {
