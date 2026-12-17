@@ -23,21 +23,29 @@ export function createClient(options: {
   accessToken?: string;
   auth?: "bearer" | "cookie";
   fetchImpl?: typeof fetch;
+  /** Called once on a 401 to get a fresh access token; returns null if not refreshable. */
+  onUnauthorized?: () => Promise<string | null>;
 }): HelixClient {
   const fetchImpl = options.fetchImpl ?? fetch;
   const apiUrl = options.apiUrl.replace(/\/$/, "");
+  let accessToken = options.accessToken;
 
-  async function request(path: string, authed: boolean, body?: unknown): Promise<unknown> {
+  async function request(
+    path: string,
+    authed: boolean,
+    body?: unknown,
+    retried = false,
+  ): Promise<unknown> {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
     if (authed) {
-      if (!options.accessToken) {
+      if (!accessToken) {
         throw new ApiError(401, "Not logged in. Run grow login.");
       }
       if (options.auth === "bearer") {
-        headers.set("Authorization", `Bearer ${options.accessToken}`);
+        headers.set("Authorization", `Bearer ${accessToken}`);
       } else {
-        headers.set("Cookie", `access_token=${options.accessToken}`);
+        headers.set("Cookie", `access_token=${accessToken}`);
       }
     }
     let response: Response;
@@ -50,6 +58,13 @@ export function createClient(options: {
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new ApiError(0, `Cannot reach Helix API at ${apiUrl} (${detail})`);
+    }
+    if (response.status === 401 && authed && !retried && options.onUnauthorized) {
+      const next = await options.onUnauthorized();
+      if (next) {
+        accessToken = next;
+        return request(path, authed, body, true);
+      }
     }
     const text = await response.text();
     const payload = text.length > 0 ? parseJson(text) : null;

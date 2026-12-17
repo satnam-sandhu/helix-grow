@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { parseArgs, type GlobalFlags } from "./args.js";
-import { browserLogin, refreshAccessToken } from "./browser-login.js";
+import { browserLogin } from "./browser-login.js";
 import { ApiError, createClient } from "./client.js";
 import {
   configPath,
@@ -40,11 +40,14 @@ import {
   readApprovedPlan,
   readModelPlan,
   type InstrumentationPlan,
+  type PlanEvent,
 } from "./plan.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
+import { partitionPlanEvents } from "./event-batches.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
+import { refreshSession } from "./session-refresh.js";
 import {
   ENV_FILE,
   SDK_SPEC,
@@ -140,6 +143,12 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     accessToken: config.accessToken,
     auth: config.tokenType === "bearer" ? "bearer" : "cookie",
     fetchImpl: options.fetchImpl,
+    onUnauthorized: async () => {
+      if (config.tokenType !== "bearer" || !config.refreshToken || !config.clientId) return null;
+      const updated = await refreshSession(config, file, apiUrl, options.fetchImpl, { force: true });
+      config = updated;
+      return updated.accessToken ?? null;
+    },
   });
 
   try {
@@ -162,6 +171,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
           : await init(io, parsed.flags, client, config, env, file, apiUrl, options);
       case "sync":
         return await sync(io, parsed.flags, client, config, options);
+      case "verify-events":
+        return verifyEvents(io, parsed.flags, options);
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
@@ -282,34 +293,6 @@ async function finishLogin(
   ].join("\n");
   emit(ctx.io, ctx.flags.json, payload, text);
   return 0;
-}
-
-async function refreshSession(
-  config: GrowConfig,
-  file: string,
-  apiUrl: string,
-  fetchImpl: typeof fetch | undefined,
-): Promise<GrowConfig> {
-  if (config.tokenType !== "bearer" || !config.refreshToken || !config.clientId) return config;
-  const now = Math.floor(Date.now() / 1000);
-  if (config.accessToken && config.expiresAt && config.expiresAt > now + 60) return config;
-  const next = await refreshAccessToken({
-    apiUrl,
-    clientId: config.clientId,
-    refreshToken: config.refreshToken,
-    fetchImpl,
-  });
-  const updated: GrowConfig = {
-    ...config,
-    apiUrl,
-    accessToken: next.accessToken,
-    refreshToken: next.refreshToken,
-    expiresAt: next.expiresAt,
-    clientId: next.clientId,
-    tokenType: "bearer",
-  };
-  writeConfig(file, updated);
-  return updated;
 }
 
 function logout(
@@ -632,6 +615,103 @@ async function ensurePlanEventsTracked(input: {
   return missing;
 }
 
+function orderPlanEvents(plan: InstrumentationPlan): PlanEvent[] {
+  const funnelNames = new Set<string>();
+  for (const funnel of plan.funnels) {
+    for (const step of funnel.steps) {
+      if (step.event) funnelNames.add(step.event);
+    }
+  }
+  const ordered: PlanEvent[] = [];
+  const seen = new Set<string>();
+  for (const event of plan.events) {
+    if (!funnelNames.has(event.name) || seen.has(event.name)) continue;
+    seen.add(event.name);
+    ordered.push(event);
+  }
+  for (const event of plan.events) {
+    if (seen.has(event.name)) continue;
+    seen.add(event.name);
+    ordered.push(event);
+  }
+  return ordered;
+}
+
+async function instrumentPlanEvents(input: {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  plan: InstrumentationPlan;
+  framework: string;
+  ingestUrl: string;
+  journeyBrief: string;
+  sdkSpec: string;
+  launch: ReturnType<typeof readOpenCodeLaunch>;
+  token: string;
+  spawnCommand: SpawnCommand;
+  alreadyTracked?: string[];
+  onBatchComplete?: (names: string[]) => void;
+}): Promise<void> {
+  const tracked = new Set(input.alreadyTracked ?? []);
+  const remaining = orderPlanEvents(input.plan).filter((event) => !tracked.has(event.name));
+  const batches = partitionPlanEvents(remaining, { maxBatchSize: 10 });
+  const hadProgress = tracked.size > 0;
+  for (let index = 0; index < batches.length; index += 1) {
+    const batch = batches[index];
+    const prompt =
+      !hadProgress && index === 0
+        ? installBrief({
+            mode: input.plan.mode,
+            migration: input.plan.migration,
+            framework: input.framework,
+            ingestUrl: input.ingestUrl,
+            journey: input.journeyBrief,
+            events: batch.events,
+            sdkSpec: input.sdkSpec,
+          })
+        : coverageFixBrief({
+            framework: input.framework,
+            events: batch.events,
+          });
+    const result = await launchOpenCode({
+      cwd: input.dir,
+      env: input.env,
+      model: input.launch.model,
+      providers: input.launch.providers,
+      apiKeyEnv: input.launch.apiKeyEnv,
+      clearEnv: input.launch.clearEnv,
+      token: input.token,
+      stage: "track",
+      prompt,
+      spawnCommand: input.spawnCommand,
+    });
+    if (result.code !== 0) {
+      throw new LoggedError(`OpenCode exited ${result.code}.`, toolLog(result));
+    }
+    const missing = await ensurePlanEventsTracked({
+      dir: input.dir,
+      env: input.env,
+      events: batch.events,
+      framework: input.framework,
+      launch: input.launch,
+      token: input.token,
+      spawnCommand: input.spawnCommand,
+    });
+    if (missing.length > 0) {
+      throw new LoggedError(
+        `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
+      );
+    }
+    for (const event of batch.events) tracked.add(event.name);
+    input.onBatchComplete?.(batch.events.map((event) => event.name));
+  }
+  const missing = missingPlanEvents(input.dir, input.plan.events);
+  if (missing.length > 0) {
+    throw new LoggedError(
+      `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
+    );
+  }
+}
+
 async function init(
   io: IO,
   flags: GlobalFlags,
@@ -675,9 +755,10 @@ async function init(
     ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
     : null;
   const framework = detectFramework(pkg);
+  const trackedEvents = [...(prepared.trackedEvents ?? [])];
   const remember = (step: InstrumentStep): void => {
     completed.add(step);
-    saveInstrumentation(dir, { projectId, completed: [...completed], journey });
+    saveInstrumentation(dir, { projectId, completed: [...completed], journey, trackedEvents });
   };
   const view = beginRun(io, {
     title: "Instrumenting",
@@ -845,51 +926,32 @@ async function init(
     runId = requiredField(gateway, "run_id");
     const launch = readOpenCodeLaunch(gateway);
     view.redact(token);
-    const launched = await launchOpenCode({
-      cwd: dir,
+    await instrumentPlanEvents({
+      dir,
       env,
-      model: launch.model,
-      providers: launch.providers,
-      apiKeyEnv: launch.apiKeyEnv,
-      clearEnv: launch.clearEnv,
+      plan,
+      framework,
+      ingestUrl,
+      journeyBrief: journey.brief,
+      sdkSpec: spec,
+      launch,
       token,
-      stage: "track",
-      prompt: installBrief({
-        mode: plan.mode,
-        migration: plan.migration,
-        framework,
-        ingestUrl,
-        journey: journey.brief,
-        events: plan.events,
-        sdkSpec: spec,
-      }),
       spawnCommand,
+      alreadyTracked: trackedEvents,
+      onBatchComplete: (names) => {
+        for (const name of names) {
+          if (!trackedEvents.includes(name)) trackedEvents.push(name);
+        }
+        saveInstrumentation(dir, { projectId, completed: [...completed], journey, trackedEvents });
+      },
     });
-    code = launched.code;
-    if (code !== 0) {
-      failure = new LoggedError(`OpenCode exited ${code}.`, toolLog(launched));
-      view.fail("track", failure.message, failure.log);
-    } else {
-      const missing = await ensurePlanEventsTracked({
-        dir,
-        env,
-        events: plan.events,
-        framework,
-        launch,
-        token,
-        spawnCommand,
-      });
-      if (missing.length > 0) {
-        throw new LoggedError(
-          `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
-        );
-      }
-      remember("track");
-      view.done("track");
-    }
+    remember("track");
+    view.done("track");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const log = err instanceof LoggedError ? err.log : (errorLog(err) ?? "");
+    const exitMatch = /^OpenCode exited (\d+)\./.exec(message);
+    if (exitMatch) code = Number(exitMatch[1]);
     failure = new LoggedError(message, log);
     view.fail(stage, failure.message, failure.log);
   }
@@ -898,12 +960,12 @@ async function init(
   if (runId) {
     view.start("finish");
     expireError = await expireRun(client, projectId, runId);
-    if (expireError) view.fail("finish", expireError);
+    if (expireError) view.skip("finish", expireError);
     else view.done("finish");
   }
 
-  if (failure || expireError) {
-    const message = [failure?.message, expireError].filter((part): part is string => Boolean(part)).join(" ");
+  if (failure) {
+    const message = failure.message;
     if (flags.json) emit(io, true, { ok: false, error: message }, message);
     return code !== 0 ? code : 1;
   }
@@ -941,6 +1003,34 @@ async function init(
     );
   }
   return code;
+}
+
+function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): number {
+  const dir = installRoot(flags.installDir, process.cwd());
+  const plan = readApprovedPlan(dir);
+  if (!plan) {
+    const message = "No approved plan found. Run grow init first.";
+    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    else io.stderr(`${message}\n`);
+    return 1;
+  }
+  const missing = missingPlanEvents(dir, plan.events);
+  const ok = missing.length === 0;
+  const payload = {
+    ok,
+    projectId: plan.projectId,
+    planned: plan.events.length,
+    missing,
+  };
+  emit(
+    io,
+    flags.json,
+    payload,
+    ok
+      ? `All ${plan.events.length} approved events appear in real tracking calls.`
+      : `Missing tracking calls for ${missing.length} event(s): ${missing.join(", ")}`,
+  );
+  return ok ? 0 : 1;
 }
 
 async function sync(
@@ -1053,6 +1143,12 @@ async function signedIn(
       accessToken: next.accessToken,
       auth: next.tokenType === "bearer" ? "bearer" : "cookie",
       fetchImpl: options.fetchImpl,
+      onUnauthorized: async () => {
+        if (next.tokenType !== "bearer" || !next.refreshToken || !next.clientId) return null;
+        const updated = await refreshSession(next, file, apiUrl, options.fetchImpl, { force: true });
+        Object.assign(next, updated);
+        return updated.accessToken ?? null;
+      },
     }),
   };
 }
@@ -2161,42 +2257,18 @@ async function cloudInit(
     view.done("install", install.command);
 
     view.start("track");
-    const tracked = await launchOpenCode({
-      cwd: dir,
-      env,
-      model: launch.model,
-      providers: launch.providers,
-      apiKeyEnv: launch.apiKeyEnv,
-      clearEnv: launch.clearEnv,
-      token: gatewayToken,
-      stage: "track",
-      prompt: installBrief({
-        mode,
-        framework,
-        ingestUrl,
-        journey: journey.brief,
-        events: finalPlan.events,
-        sdkSpec: SDK_SPEC,
-      }),
-      spawnCommand,
-    });
-    if (tracked.code !== 0) {
-      throw new LoggedError(`OpenCode exited ${tracked.code}.`, toolLog(tracked));
-    }
-    const missing = await ensurePlanEventsTracked({
+    await instrumentPlanEvents({
       dir,
       env,
-      events: finalPlan.events,
+      plan: finalPlan,
       framework,
+      ingestUrl,
+      journeyBrief: journey.brief,
+      sdkSpec: SDK_SPEC,
       launch,
       token: gatewayToken,
       spawnCommand,
     });
-    if (missing.length > 0) {
-      throw new LoggedError(
-        `OpenCode did not add tracking calls for approved events: ${missing.join(", ")}.`,
-      );
-    }
     view.done("track");
 
     view.start("commit");

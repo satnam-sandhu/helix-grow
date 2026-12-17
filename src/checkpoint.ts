@@ -31,6 +31,8 @@ export type SavedRun = {
   branch?: string;
   commit?: string;
   gatewayRunId?: string;
+  /** Approved plan event names already verified in application source. */
+  trackedEvents?: string[];
 };
 
 type CheckpointFile = { runs: SavedRun[] };
@@ -40,15 +42,24 @@ const INSTRUMENT_ID = "instrumentation";
 export function readInstrumentation(
   dir: string,
   projectId: string,
-): { journey: JourneyRead | null; completed: InstrumentStep[] } | null {
+): { journey: JourneyRead | null; completed: InstrumentStep[]; trackedEvents: string[] } | null {
   const run = readRun(dir, "instrumentation", INSTRUMENT_ID);
   if (!run || run.projectId !== projectId) return null;
-  return { journey: journeyFrom(run), completed: run.completed };
+  return {
+    journey: journeyFrom(run),
+    completed: run.completed,
+    trackedEvents: run.trackedEvents ?? [],
+  };
 }
 
 export function saveInstrumentation(
   dir: string,
-  input: { projectId: string; completed: InstrumentStep[]; journey?: JourneyRead | null },
+  input: {
+    projectId: string;
+    completed: InstrumentStep[];
+    journey?: JourneyRead | null;
+    trackedEvents?: string[];
+  },
 ): void {
   const completed = INSTRUMENT_STEPS.filter((step) => input.completed.includes(step));
   const run: SavedRun = {
@@ -60,6 +71,9 @@ export function saveInstrumentation(
   if (input.journey) {
     run.journeyDocument = input.journey.document;
     run.journeyBrief = input.journey.brief;
+  }
+  if (input.trackedEvents && input.trackedEvents.length > 0) {
+    run.trackedEvents = [...new Set(input.trackedEvents)];
   }
   writeRun(dir, run);
 }
@@ -187,6 +201,13 @@ function normalizeRun(value: unknown): SavedRun | null {
   if (typeof run.commit === "string" && run.commit.trim()) saved.commit = run.commit.trim();
   if (typeof run.gatewayRunId === "string" && run.gatewayRunId.trim()) {
     saved.gatewayRunId = run.gatewayRunId.trim();
+  }
+  if (Array.isArray(run.trackedEvents)) {
+    const events = [...new Set(run.trackedEvents
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean))];
+    if (events.length > 0) saved.trackedEvents = events;
   }
   return saved;
 }

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { GlobalFlags } from "./args.js";
 import { saveInstrumentation, readInstrumentation, type InstrumentStep } from "./checkpoint.js";
 import { ApiError, createClient, type HelixClient } from "./client.js";
+import { refreshSession } from "./session-refresh.js";
 import { writeConfig, type GrowConfig } from "./config.js";
 import { detectInstrumentation, describeInstrumentation, type InstrumentationDetection } from "./instrumentation.js";
 import { installRoot, launchOpenCode, readOpenCodeLaunch, type SpawnCommand } from "./init.js";
@@ -32,6 +33,7 @@ export type Prepared = {
   plan: InstrumentationPlan;
   journey: JourneyRead | null;
   completed: InstrumentStep[];
+  trackedEvents: string[];
   resumed: boolean;
 };
 
@@ -113,6 +115,14 @@ export async function prepareSetup(input: {
     accessToken: config.accessToken,
     auth: config.tokenType === "bearer" ? "bearer" : "cookie",
     fetchImpl: input.fetchImpl,
+    onUnauthorized: async () => {
+      if (config.tokenType !== "bearer" || !config.refreshToken || !config.clientId) return null;
+      const updated = await refreshSession(config, input.file, input.apiUrl, input.fetchImpl, {
+        force: true,
+      });
+      Object.assign(config, updated);
+      return updated.accessToken ?? null;
+    },
   });
 
   if (input.requireOpenCode && !(await input.lookupBin("opencode"))) {
@@ -212,8 +222,9 @@ export async function prepareSetup(input: {
   if (!quiet) input.io.stdout(`${renderPlan(plan)}\n\n`);
   writePlan(dir, plan);
   const completed: InstrumentStep[] = ["plan"];
-  saveInstrumentation(dir, { projectId: selected.project.id, completed, journey });
-  return { dir, config, client, plan, journey, completed, resumed: false };
+  const trackedEvents: string[] = [];
+  saveInstrumentation(dir, { projectId: selected.project.id, completed, journey, trackedEvents });
+  return { dir, config, client, plan, journey, completed, trackedEvents, resumed: false };
 }
 
 async function chooseMigration(
@@ -245,8 +256,15 @@ async function resumePlan(input: {
   projectId: string;
   plan: InstrumentationPlan;
   reporter?: RunReporter;
-}): Promise<{ plan: InstrumentationPlan; journey: JourneyRead | null; completed: InstrumentStep[]; resumed: boolean }> {
+}): Promise<{
+  plan: InstrumentationPlan;
+  journey: JourneyRead | null;
+  completed: InstrumentStep[];
+  trackedEvents: string[];
+  resumed: boolean;
+}> {
   const stored = readInstrumentation(input.dir, input.projectId);
+  const trackedEvents = stored?.trackedEvents ?? [];
   let completed: InstrumentStep[] = stored ? [...stored.completed] : ["plan"];
   if (!completed.includes("plan")) completed = ["plan", ...completed];
   let journey = stored?.journey ?? null;
@@ -257,7 +275,7 @@ async function resumePlan(input: {
     journey = await loadStoredJourney(input.client, input.projectId);
     if (journey && !completed.includes("journey")) completed = [...completed, "journey"];
   }
-  saveInstrumentation(input.dir, { projectId: input.projectId, completed, journey });
+  saveInstrumentation(input.dir, { projectId: input.projectId, completed, journey, trackedEvents });
   if (!input.quiet) {
     input.io.stdout(`Resuming the approved plan for ${input.plan.projectName} in ${input.dir}.\n`);
   }
@@ -273,7 +291,7 @@ async function resumePlan(input: {
   });
   view.skip("map", "Already approved");
   view.skip("draft", "Already approved");
-  return { plan: input.plan, journey, completed, resumed: true };
+  return { plan: input.plan, journey, completed, trackedEvents, resumed: true };
 }
 
 async function loadStoredJourney(client: HelixClient, projectId: string): Promise<JourneyRead | null> {

@@ -24,6 +24,7 @@ Checks
 Install
   grow init [--install-dir <path>] [--project <id>]  Check existing instrumentation, draft a plan, then instrument. A later run resumes after the last finished step.
   grow sync [--install-dir <path>]  Re-push the saved journey map and funnels in this repository to Helix.
+  grow verify-events [--install-dir <path>]  Check the approved plan events appear in real tracking calls in source.
 
 Experiments
   grow experiments                  Cards stored by the suggestion agent
