@@ -255,10 +255,12 @@ export async function validateBatch(input: {
   events: readonly CoverageEvent[];
   before: SourceSnapshot;
   alreadyCovered?: boolean;
+  /** Repo-wide verification has no before/after edit window; skip that check. */
+  skipChangedFileCheck?: boolean;
 }): Promise<ValidationResult> {
   const after = snapshotSourceFiles(input.dir);
   const changedFiles = changedSourceFiles(input.before, after);
-  if (!input.alreadyCovered && changedFiles.length === 0) {
+  if (!input.skipChangedFileCheck && !input.alreadyCovered && changedFiles.length === 0) {
     return {
       ok: false,
       failures: [

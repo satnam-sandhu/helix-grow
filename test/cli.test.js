@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { run } from "../dist/cli.js";
 import { launchOpenCode, opencodeConfig, captureSpawn } from "../dist/init.js";
-import { writePlan } from "../dist/plan.js";
+import { planHashForBody, writePlan } from "../dist/plan.js";
 
 function approve(question) {
   if (question.startsWith("Select")) return Promise.resolve("1");
@@ -1408,6 +1408,198 @@ test("verify-events checks approved plan coverage in application source", async 
   });
   assert.equal(secondCode, 0);
   assert.equal(JSON.parse(second.out.join("")).ok, true);
+});
+
+function verifyPlanFixture() {
+  return {
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Verify the approved plan.",
+    answers: {},
+    events: [
+      { name: "opened_app", route: "/", journey: "/", why: "Open." },
+      { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Value." },
+    ],
+    funnels: [sampleFunnel("opened_app", "saw_answer")],
+  };
+}
+
+function writeVerifyConfig(root) {
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(file, JSON.stringify({ apiUrl: "http://engine.test" }));
+  return file;
+}
+
+test("verify-events rejects a tampered approved plan hash", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-verify-events-tamper-"));
+  const planFile = writePlan(root, verifyPlanFixture());
+  const raw = JSON.parse(fs.readFileSync(planFile, "utf8"));
+  raw.events[0].why = "Tampered after approval.";
+  fs.writeFileSync(planFile, JSON.stringify(raw));
+  writeTrackingSource(root, ["opened_app", "saw_answer"]);
+  const file = writeVerifyConfig(root);
+  const io = capture();
+  const code = await run(["verify-events", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.equal(body.planHash, raw.planHash);
+  assert.deepEqual(body.missing, []);
+  assert.ok(body.errors.some((error) => /plan hash mismatch|plan file changed/i.test(error)));
+});
+
+test("verify-events fails when the approved plan has validator errors", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-verify-events-validator-"));
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  const plan = verifyPlanFixture();
+  plan.events[0].name = "Opened App";
+  plan.funnels = [sampleFunnel("Opened App", "saw_answer")];
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      mode: plan.mode,
+      scope: plan.scope,
+      planTier: plan.planTier,
+      projectId: plan.projectId,
+      projectName: plan.projectName,
+      summary: plan.summary,
+      events: plan.events,
+      funnels: plan.funnels,
+    }),
+  );
+  writeTrackingSource(root, ["Opened App", "saw_answer"]);
+  const file = writeVerifyConfig(root);
+  const io = capture();
+  const code = await run(["verify-events", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.deepEqual(body.missing, []);
+  assert.ok(body.errors.some((error) => /snake_case/.test(error)));
+});
+
+test("verify-events fails when the plan critic failed", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-verify-events-critic-"));
+  const plan = verifyPlanFixture();
+  plan.critic = {
+    score: 5,
+    passed: false,
+    findings: ["No failure outcome events are planned."],
+  };
+  writePlan(root, plan);
+  writeTrackingSource(root, ["opened_app", "saw_answer"]);
+  const file = writeVerifyConfig(root);
+  const io = capture();
+  const code = await run(["verify-events", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.deepEqual(body.missing, []);
+  assert.ok(body.errors.some((error) => /critic/i.test(error)));
+  assert.ok(body.errors.some((error) => /No failure outcome events/.test(error)));
+});
+
+test("verify-events runs repo scripts and reports validation failures", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-verify-events-scripts-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "app",
+      scripts: {
+        typecheck: "tsc --noEmit",
+        lint: "eslint .",
+        build: "vite build",
+        test: "node --test",
+      },
+    }),
+  );
+  writePlan(root, verifyPlanFixture());
+  writeTrackingSource(root, ["opened_app", "saw_answer"]);
+  const file = writeVerifyConfig(root);
+  const calls = [];
+  const io = capture();
+  const code = await run(["verify-events", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    spawnCommand: async (command, args) => {
+      calls.push([command, ...args]);
+      if (args[1] === "build") return { code: 1, stdout: "build broke" };
+      return { code: 0 };
+    },
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.ok(
+    body.validationFailures.some((failure) => failure.step === "build"),
+  );
+  assert.ok(body.errors.some((error) => /build broke/.test(error)));
+  assert.deepEqual(calls, [
+    ["npm", "run", "typecheck", "--silent"],
+    ["npm", "run", "lint", "--silent"],
+    ["npm", "run", "build", "--silent"],
+  ]);
+});
+
+test("verify-events passes when coverage and every repo script pass", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-verify-events-pass-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "app",
+      scripts: {
+        typecheck: "tsc --noEmit",
+        lint: "eslint .",
+        build: "vite build",
+        test: "node --test",
+      },
+    }),
+  );
+  const plan = verifyPlanFixture();
+  writePlan(root, plan);
+  writeTrackingSource(root, ["opened_app", "saw_answer"]);
+  const file = writeVerifyConfig(root);
+  const calls = [];
+  const io = capture();
+  const code = await run(["verify-events", "--install-dir", root, "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    spawnCommand: async (command, args) => {
+      calls.push([command, ...args]);
+      return { code: 0 };
+    },
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, true);
+  assert.deepEqual(body.errors, []);
+  assert.deepEqual(body.validationFailures, []);
+  assert.match(body.planHash, /^[0-9a-f]{64}$/);
+  assert.deepEqual(calls, [
+    ["npm", "run", "typecheck", "--silent"],
+    ["npm", "run", "lint", "--silent"],
+    ["npm", "run", "build", "--silent"],
+    ["npm", "run", "test", "--silent"],
+  ]);
 });
 
 test("init uses the lockfile installer and the bundler's env names", async () => {
@@ -3991,6 +4183,13 @@ test("init --plan-only passes a strong plan and writes only plan artifacts, keys
   assert.equal(body.plan.critic.passed, true);
   assert.ok(body.plan.critic.score >= 8);
   assert.match(body.planHash, /^[0-9a-f]{64}$/);
+  assert.equal(body.route.playbook, "instrumentation");
+  assert.equal(body.critic.passed, true);
+  assert.equal(body.playbook, "instrumentation");
+  assert.deepEqual(body.policy, { name: "default", version: 1 });
+  assert.deepEqual(body.plan.policy, { name: "default", version: 1 });
+  assert.equal(body.plan.planHash, body.planHash);
+  assert.equal(body.plan.hash, body.planHash);
 
   assert.deepEqual(
     spawned.map((call) => `${call.command}${call.plan ? ":plan" : ""}`),
@@ -4297,4 +4496,178 @@ test("init --apply continues from a valid approved plan without running the plan
   assert.equal(checkpoint.runs[0].planHash, saved.planHash);
   const stillSaved = JSON.parse(fs.readFileSync(written, "utf8"));
   assert.equal(stillSaved.planHash, saved.planHash);
+});
+
+test("init --json reports structured plan metadata and track summary", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-summary-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const fetchImpl = planOnlyFetch();
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        writeTrackingSource(options.cwd, ["opened_app", "saw_answer"]);
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    sdkDir: path.join(import.meta.dirname, "../vendor/cauldron"),
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  const text = io.out.join("");
+  assert.doesNotMatch(text, /hx_live_testkey|hx_run_testtoken/);
+  const body = JSON.parse(text);
+  assert.equal(body.ok, true);
+  assert.match(body.planHash, /^[0-9a-f]{64}$/);
+  assert.equal(body.route.playbook, "instrumentation");
+  assert.equal(typeof body.critic.passed, "boolean");
+  assert.ok(Array.isArray(body.critic.findings));
+  assert.equal(body.plan.hash, body.planHash);
+  assert.equal(body.plan.planHash, body.planHash);
+  assert.equal(body.plan.playbook, "instrumentation");
+  assert.equal(body.plan.route.playbook, "instrumentation");
+  assert.equal(typeof body.plan.critic.score, "number");
+  assert.equal(body.track.ok, true);
+  assert.equal(body.track.outcome, "completed");
+  assert.equal(body.track.rounds, 1);
+  assert.equal(body.track.batches, 1);
+  assert.equal(body.track.planned, 2);
+  assert.equal(body.track.verified, 2);
+  assert.deepEqual(body.track.missing, []);
+  assert.equal(body.track.attempts.opened_app, 1);
+  assert.equal(body.track.attempts.saw_answer, 1);
+});
+
+test("init --cloud result includes plan metadata and track summary", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-cloud-summary-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const resultFile = path.join(root, "result.json");
+  const rawPlan = {
+    approved: true,
+    mode: "instrument",
+    scope: "full",
+    planTier: "pro",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Instrument signup and workspace creation.",
+    events: [
+      {
+        name: "signup",
+        route: "/signup",
+        journey: "/ -> /signup",
+        why: "Sign up.",
+      },
+      {
+        name: "workspace_created",
+        route: "/workspace",
+        journey: "/ -> /workspace",
+        why: "Workspace created.",
+      },
+    ],
+    funnels: [
+      {
+        bucket: "activation",
+        label: "Signup to workspace",
+        steps: [
+          { event: "signup", label: "Signup", role: "entry" },
+          { event: "workspace_created", label: "Workspace", role: "aha" },
+        ],
+      },
+    ],
+    planVersion: 2,
+    policy: { name: "default", version: 1 },
+    route: {
+      signals: { sourceReadable: true, hasExistingInstrumentation: false },
+      playbook: "instrumentation",
+      ruleId: "instrument-new",
+    },
+    critic: { score: 9, passed: true, findings: [] },
+  };
+  const preloaded = { ...rawPlan, planHash: planHashForBody(rawPlan) };
+  const spawnCommand = async (command, args, options) => {
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      writeTrackingSource(options.cwd, ["signup", "workspace_created"]);
+      return { code: 0, stdout: "OPENCODE TRACE hx_run_init\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  const git = withGit(spawnCommand);
+  const io = capture();
+  const code = await run(
+    ["init", "--cloud", "--install-dir", root, "--json", "--branch", "helix/instrumentation-test"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_PROJECT_NAME: "Nitro Stack",
+        HELIX_PLAN_TIER: "pro",
+        HELIX_GATEWAY_TOKEN: "hx_run_init",
+        HELIX_CAULDRON_KEY: "hx_live_testkey",
+        HELIX_CAULDRON_INGEST_URL: "http://ingest.test",
+        HELIX_PRODUCT_DNA: JSON.stringify({ complete: true, answers: { product_name: "Nitro" } }),
+        HELIX_PLAN_JSON: JSON.stringify(preloaded),
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_init",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: [],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) =>
+        name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    },
+  );
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "implemented");
+  assert.equal(result.planHash, preloaded.planHash);
+  assert.equal(result.route.playbook, "instrumentation");
+  assert.equal(result.critic.passed, true);
+  assert.equal(result.plan.planHash, preloaded.planHash);
+  assert.equal(result.plan.route.playbook, "instrumentation");
+  assert.equal(result.plan.critic.score, 9);
+  assert.equal(result.track.ok, true);
+  assert.equal(result.track.rounds, 1);
+  assert.equal(result.track.batches, 1);
+  assert.equal(result.track.planned, 2);
+  assert.equal(result.track.verified, 2);
+  assert.deepEqual(result.track.missing, []);
+  assert.equal(result.track.attempts.signup, 1);
+  assert.equal(result.track.attempts.workspace_created, 1);
+  const emitted = JSON.parse(io.out.join(""));
+  assert.equal(emitted.ok, true);
+  assert.equal(emitted.implementation.planHash, preloaded.planHash);
+  assert.equal(emitted.implementation.track.ok, true);
+  const combined = `${io.out.join("")}\n${fs.readFileSync(resultFile, "utf8")}`;
+  assert.doesNotMatch(combined, /hx_live_testkey|hx_run_init/);
 });

@@ -37,11 +37,15 @@ import {
   completePlan,
   funnelUpload,
   planBrief,
+  planEventNames,
   planHashForBody,
+  planHashForPlan,
+  planHashMatches,
   readApprovedPlan,
   readModelPlan,
   recommendedAhas,
   type InstrumentationPlan,
+  type PlanCriticMeta,
   type PlanEvent,
   type PlanPolicyRef,
   type PlanRouteMeta,
@@ -58,6 +62,7 @@ import {
   snapshotSourceFiles,
   validateBatch,
   validateFinalScripts,
+  type ValidationFailure,
 } from "./validate-ladder.js";
 import { prepareSetup } from "./setup.js";
 import { HELP, VERSION } from "./help.js";
@@ -186,7 +191,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "sync":
         return await sync(io, parsed.flags, client, config, options);
       case "verify-events":
-        return verifyEvents(io, parsed.flags, options);
+        return await verifyEvents(io, parsed.flags, options);
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
@@ -665,6 +670,84 @@ function orderPlanEvents(plan: InstrumentationPlan): PlanEvent[] {
   return ordered;
 }
 
+export type TrackSummary = {
+  ok: boolean;
+  outcome: "completed" | "failed";
+  rounds: number;
+  batches: number;
+  attempts: Record<string, number>;
+  verified: number;
+  planned: number;
+  missing: string[];
+  breaker?: string;
+  validationFailures?: string[];
+};
+
+type TrackError = LoggedError & { track?: TrackSummary };
+
+export type PlanMetadataSummary = {
+  hash: string | null;
+  planHash: string | null;
+  mode: InstrumentationPlan["mode"];
+  policy: InstrumentationPlan["policy"] | null;
+  playbook: string | null;
+  route: InstrumentationPlan["route"] | null;
+  critic: InstrumentationPlan["critic"] | null;
+};
+
+function planMetadataSummary(plan: InstrumentationPlan | null | undefined): PlanMetadataSummary | null {
+  if (!plan) return null;
+  return {
+    hash: plan.planHash ?? null,
+    planHash: plan.planHash ?? null,
+    mode: plan.mode,
+    policy: plan.policy ?? null,
+    playbook: plan.route?.playbook ?? null,
+    route: plan.route ?? null,
+    critic: plan.critic
+      ? {
+          score: plan.critic.score,
+          passed: plan.critic.passed,
+          findings: [...plan.critic.findings],
+        }
+      : null,
+  };
+}
+
+function planResultFields(plan: InstrumentationPlan): {
+  plan: PlanMetadataSummary;
+  planHash: string | null;
+  policy: InstrumentationPlan["policy"] | null;
+  route: InstrumentationPlan["route"] | null;
+  critic: InstrumentationPlan["critic"] | null;
+  playbook: string | null;
+} {
+  const meta = planMetadataSummary(plan) as PlanMetadataSummary;
+  return {
+    plan: meta,
+    planHash: meta.planHash,
+    policy: meta.policy,
+    route: meta.route,
+    critic: meta.critic,
+    playbook: meta.playbook,
+  };
+}
+
+function completedTrackSummary(plan: InstrumentationPlan, dir: string): TrackSummary {
+  const planned = planEventNames(plan).length;
+  const missing = missingPlanEvents(dir, plan.events);
+  return {
+    ok: missing.length === 0,
+    outcome: missing.length === 0 ? "completed" : "failed",
+    rounds: 0,
+    batches: 0,
+    attempts: {},
+    verified: Math.max(0, planned - missing.length),
+    planned,
+    missing,
+  };
+}
+
 async function instrumentPlanEvents(input: {
   dir: string;
   env: NodeJS.ProcessEnv;
@@ -678,10 +761,9 @@ async function instrumentPlanEvents(input: {
   spawnCommand: SpawnCommand;
   alreadyTracked?: string[];
   onBatchComplete?: (names: string[]) => void;
-}): Promise<void> {
+}): Promise<TrackSummary> {
   const limits = resolveTrackLimits(input.dir, input.env);
   const planGuard = createPlanGuard(input.dir, input.plan);
-  planGuard.assert();
   const startedAt = Date.now();
   const ordered = orderPlanEvents(input.plan);
   const planNames = ordered.map((event) => event.name);
@@ -700,6 +782,43 @@ async function instrumentPlanEvents(input: {
   let finalRound = 1;
   let forcedRemediation = false;
   let stalledRounds = 0;
+  let batchesLaunched = 0;
+
+  const buildSummary = (ok: boolean, breakerOverride?: string): TrackSummary => {
+    const missing = missingPlanEvents(input.dir, input.plan.events);
+    const missingSet = new Set(missing);
+    const breaker = breakerOverride ?? breakerReason;
+    return {
+      ok,
+      outcome: ok ? "completed" : "failed",
+      rounds: finalRound,
+      batches: batchesLaunched,
+      attempts: Object.fromEntries(attempts),
+      verified: planNames.filter((name) => !missingSet.has(name)).length,
+      planned: planNames.length,
+      missing,
+      ...(breaker ? { breaker } : {}),
+      ...(lastValidationErrors.length > 0
+        ? { validationFailures: [...lastValidationErrors] }
+        : {}),
+    };
+  };
+  const fail = (err: unknown): never => {
+    if (err instanceof LoggedError && !(err as TrackError).track) {
+      try {
+        (err as TrackError).track = buildSummary(false);
+      } catch {
+        // Preserve the original failure if the summary cannot be built.
+      }
+    }
+    throw err;
+  };
+
+  try {
+    planGuard.assert();
+  } catch (err) {
+    return fail(err);
+  }
 
   const stopMessage = (round: number, reason: string): string => {
     const missing = missingPlanEvents(input.dir, input.plan.events);
@@ -717,6 +836,7 @@ async function instrumentPlanEvents(input: {
     return parts.join(" ");
   };
 
+  try {
   for (let round = 1; round <= limits.maxRounds; round += 1) {
     finalRound = round;
     planGuard.assert();
@@ -808,6 +928,7 @@ async function instrumentPlanEvents(input: {
           });
       const alreadyCovered = missingPlanEvents(input.dir, batch.events).length === 0;
       const before = snapshotSourceFiles(input.dir);
+      batchesLaunched += 1;
       everLaunched = true;
       const result = await launchOpenCode({
         cwd: input.dir,
@@ -925,12 +1046,15 @@ async function instrumentPlanEvents(input: {
       break;
     }
   }
+  } catch (err) {
+    return fail(err);
+  }
 
-  if (completed) return;
-  throw new LoggedError(
-    stopMessage(finalRound, breakerReason || "tracking stopped"),
-    lastOpenCodeLog,
-  );
+  if (completed) return buildSummary(true);
+  const reason = breakerReason || "tracking stopped";
+  const error = new LoggedError(stopMessage(finalRound, reason), lastOpenCodeLog);
+  (error as TrackError).track = buildSummary(false, reason);
+  throw error;
 }
 
 async function init(
@@ -974,14 +1098,22 @@ async function init(
       projectId,
       planOnly: true,
       planHash: plan.planHash ?? null,
+      policy: plan.policy ?? null,
+      route: plan.route ?? null,
+      playbook: plan.route?.playbook ?? null,
+      critic: plan.critic ?? null,
       plan: {
         summary: plan.summary,
         events: plan.events,
         funnels: plan.funnels,
         recommended_ahas: recommendedAhas(plan),
-        route: plan.route,
-        critic: plan.critic,
+        route: plan.route ?? null,
+        critic: plan.critic ?? null,
+        policy: plan.policy ?? null,
         planHash: plan.planHash ?? null,
+        hash: plan.planHash ?? null,
+        playbook: plan.route?.playbook ?? null,
+        mode: plan.mode,
       },
     };
     emit(
@@ -1075,6 +1207,8 @@ async function init(
         ingestUrl: null,
         envFile: null,
         migrated: false,
+        ...planResultFields(plan),
+        track: null,
       },
       `\n${text}`,
     );
@@ -1117,12 +1251,27 @@ async function init(
     view.skip("track", "Already added");
     view.skip("finish", "Already finished");
     const text = `Instrumentation is already in place. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`;
-    emit(io, flags.json, { ok: true, resumed: true, projectId, ingestUrl, envFile: ENV_FILE }, `\n${text}`);
+    emit(
+      io,
+      flags.json,
+      {
+        ok: true,
+        mode: plan.mode,
+        resumed: true,
+        projectId,
+        ingestUrl,
+        envFile: ENV_FILE,
+        ...planResultFields(plan),
+        track: completedTrackSummary(plan, dir),
+      },
+      `\n${text}`,
+    );
     return 0;
   }
 
   let code = 0;
   let failure: LoggedError | null = null;
+  let trackSummary: TrackSummary | null = null;
   let stage: "sdk" | "install" | "track" = "sdk";
   let runId = "";
   const spec = sdkSpec(env);
@@ -1172,7 +1321,7 @@ async function init(
     runId = requiredField(gateway, "run_id");
     const launch = readOpenCodeLaunch(gateway);
     view.redact(token);
-    await instrumentPlanEvents({
+    trackSummary = await instrumentPlanEvents({
       dir,
       env,
       plan,
@@ -1198,6 +1347,7 @@ async function init(
     const log = err instanceof LoggedError ? err.log : (errorLog(err) ?? "");
     const exitMatch = /^OpenCode exited (\d+)\./.exec(message);
     if (exitMatch) code = Number(exitMatch[1]);
+    trackSummary = (err as TrackError)?.track ?? trackSummary;
     failure = new LoggedError(message, log);
     view.fail(stage, failure.message, failure.log);
   }
@@ -1212,7 +1362,19 @@ async function init(
 
   if (failure) {
     const message = failure.message;
-    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    if (flags.json) {
+      emit(
+        io,
+        true,
+        {
+          ok: false,
+          error: message,
+          ...planResultFields(plan),
+          track: trackSummary,
+        },
+        message,
+      );
+    }
     return code !== 0 ? code : 1;
   }
   const ingest =
@@ -1244,6 +1406,8 @@ async function init(
         envFile: ENV_FILE,
         migrated: plan.mode === "migrate" && code === 0,
         ingest: ingest ? { receiving: ingest.receiving, lastEventAt: ingest.lastEventAt } : null,
+        ...planResultFields(plan),
+        track: trackSummary,
       },
       code === 0 ? `\n${text}` : text,
     );
@@ -1251,7 +1415,7 @@ async function init(
   return code;
 }
 
-function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): number {
+async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Promise<number> {
   const dir = installRoot(flags.installDir, process.cwd());
   const plan = readApprovedPlan(dir);
   if (!plan) {
@@ -1260,21 +1424,115 @@ function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): number {
     else io.stderr(`${message}\n`);
     return 1;
   }
+  const planErrors: string[] = [];
+
+  // Plan integrity: an approved plan carrying a hash must still match both its
+  // own contents and the plan file on disk.
+  if (plan.planHash) {
+    if (!planHashMatches(plan)) {
+      planErrors.push("Plan hash mismatch: the approved plan does not match its contents.");
+    }
+    const planFile = path.join(dir, PLAN_FILE);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(planFile, "utf8")) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        planErrors.push("Plan file changed: .helix/grow-plan.json is not a JSON object.");
+      } else {
+        const raw = parsed as Record<string, unknown>;
+        if (raw.planHash !== plan.planHash) {
+          planErrors.push(
+            "Plan hash mismatch: the plan file hash does not match the approved plan.",
+          );
+        } else if (planHashForBody(raw) !== plan.planHash) {
+          planErrors.push(
+            "Plan file changed: plan hash mismatch with the approved plan file contents.",
+          );
+        }
+      }
+    } catch {
+      planErrors.push("Plan file changed: .helix/grow-plan.json is not valid JSON.");
+    }
+  }
+
+  const existingEventNames =
+    plan.mode === "funnels-only"
+      ? [
+          ...new Set(
+            scanRepoEvidence(dir)
+              .existingCalls.map((call) => call.name)
+              .filter((name) => name.length > 0),
+          ),
+        ]
+      : undefined;
+  const validation = validatePlan(plan, {
+    dir,
+    ...(existingEventNames !== undefined ? { existingEventNames } : {}),
+  });
+  for (const error of validation.errors) {
+    planErrors.push(`Plan validation failed: ${error}`);
+  }
+  if (plan.critic && plan.critic.passed === false) {
+    const findings =
+      plan.critic.findings.length > 0 ? plan.critic.findings.join("; ") : "no findings";
+    planErrors.push(`Plan critic failed (score ${plan.critic.score}): ${findings}.`);
+  }
+
   const missing = missingPlanEvents(dir, plan.events);
-  const ok = missing.length === 0;
+  const env = options.env ?? process.env;
+  const spawnCommand = options.spawnCommand ?? defaultSpawn;
+  const before = snapshotSourceFiles(dir);
+  const batch = await validateBatch({
+    dir,
+    env,
+    spawnCommand,
+    events: plan.events,
+    before,
+    alreadyCovered: missing.length === 0,
+    skipChangedFileCheck: true,
+  });
+  const validationFailures: ValidationFailure[] = [...batch.failures];
+  if (batch.ok) {
+    const finalFailures = await validateFinalScripts({
+      dir,
+      env,
+      spawnCommand,
+      includeBatchScripts: false,
+    });
+    validationFailures.push(...finalFailures);
+  }
+  const errors = [
+    ...planErrors,
+    ...validationFailures.map(formatValidationFailure),
+  ];
+  const ok = missing.length === 0 && errors.length === 0 && validationFailures.length === 0;
   const payload = {
     ok,
     projectId: plan.projectId,
     planned: plan.events.length,
     missing,
+    planHash: plan.planHash ?? null,
+    route: plan.route ?? null,
+    critic: plan.critic ?? null,
+    errors,
+    validationFailures,
+    warnings: validation.warnings,
   };
+  const lines: string[] = [];
+  if (missing.length > 0) {
+    lines.push(`Missing tracking calls for ${missing.length} event(s): ${missing.join(", ")}`);
+  }
+  for (const error of planErrors) lines.push(error);
+  for (const failure of validationFailures) {
+    if (failure.step === "coverage" && missing.length > 0) continue;
+    lines.push(formatValidationFailure(failure));
+  }
   emit(
     io,
     flags.json,
     payload,
     ok
       ? `All ${plan.events.length} approved events appear in real tracking calls.`
-      : `Missing tracking calls for ${missing.length} event(s): ${missing.join(", ")}`,
+      : lines.join("\n"),
   );
   return ok ? 0 : 1;
 }
@@ -2317,11 +2575,33 @@ async function cloudInit(
   if (env.HELIX_REPO_TOKEN) view.redact(env.HELIX_REPO_TOKEN);
   if (env.HELIX_RUN_TOKEN) view.redact(env.HELIX_RUN_TOKEN);
 
+  let activePlan: InstrumentationPlan | null = null;
+  let activeTrack: TrackSummary | null = null;
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
     view.fail(step, message, errorLog(err));
-    writeCloudResult({ status: "failed", error: message }, env);
-    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    const failed: Record<string, unknown> = { status: "failed", error: message };
+    if (activePlan) {
+      failed.plan = planMetadataSummary(activePlan);
+      failed.planHash = activePlan.planHash ?? null;
+      failed.route = activePlan.route ?? null;
+      failed.critic = activePlan.critic ?? null;
+    }
+    if (activeTrack) failed.track = activeTrack;
+    writeCloudResult(failed, env);
+    if (flags.json) {
+      emit(
+        io,
+        true,
+        {
+          ok: false,
+          error: message,
+          ...(activePlan ? planResultFields(activePlan) : {}),
+          ...(activeTrack ? { track: activeTrack } : {}),
+        },
+        message,
+      );
+    }
     return 1;
   };
 
@@ -2371,31 +2651,23 @@ async function cloudInit(
     const preloaded = env.HELIX_PLAN_JSON?.trim();
     if (preloaded) {
       try {
-        const body = JSON.parse(preloaded) as {
-          events?: unknown;
-          funnels?: unknown;
-          approved?: unknown;
-          planHash?: unknown;
-          critic?: unknown;
-        };
-        const planned = Array.isArray(body.events)
-          ? body.events
-              .map((item) =>
-                typeof item === "string"
-                  ? item
-                  : (item as { name?: string } | null)?.name,
-              )
-              .filter(
-                (name): name is string =>
-                  typeof name === "string" && name.trim().length > 0,
-              )
-          : [];
-        const funnels = Array.isArray(body.funnels)
-          ? (body.funnels as InstrumentationPlan["funnels"])
+        const raw = JSON.parse(preloaded) as Record<string, unknown>;
+        const rawEvents = Array.isArray(raw.events) ? raw.events : [];
+        const planned = rawEvents
+          .map((item) =>
+            typeof item === "string"
+              ? item
+              : (item as { name?: string } | null)?.name,
+          )
+          .filter(
+            (name): name is string =>
+              typeof name === "string" && name.trim().length > 0,
+          );
+        const funnels = Array.isArray(raw.funnels)
+          ? (raw.funnels as InstrumentationPlan["funnels"])
           : [];
         // The aha card needs funnels, so an events-only plan still plans.
         if (planned.length > 0 && funnels.length > 0) {
-          const raw = body as Record<string, unknown>;
           if (raw.approved !== undefined && raw.approved !== true) {
             preloadError = "The saved plan is not approved.";
           }
@@ -2414,23 +2686,70 @@ async function cloudInit(
           ) {
             preloadError = "The plan did not pass the critic gate. Run grow init --cloud --plan-only again.";
           }
-          plan = {
-            mode,
-            scope: "full",
-            scopeLabel: "Full",
-            planTier,
-            projectId,
-            projectName,
-            summary: "Instrument the plan already uploaded by Grow.",
+          const fullEvents = rawEvents.every(
+            (item) => item && typeof item === "object" && !Array.isArray(item),
+          );
+          const events: InstrumentationPlan["events"] = fullEvents
+            ? (rawEvents as InstrumentationPlan["events"])
+            : planned.map((name) => ({
+                name,
+                route: "",
+                journey: "",
+                why: "",
+              }));
+          const rawMode = raw.mode;
+          const planMode: InstrumentationPlan["mode"] =
+            rawMode === "instrument" || rawMode === "migrate" || rawMode === "funnels-only"
+              ? rawMode
+              : mode;
+          const rawScope = raw.scope === "core" || raw.scope === "full" ? raw.scope : "full";
+          const candidate: InstrumentationPlan = {
+            mode: planMode,
+            scope: rawScope,
+            scopeLabel: rawScope === "core" ? "Core instrumentation" : "Full instrumentation",
+            planTier:
+              typeof raw.planTier === "string" && raw.planTier.length > 0
+                ? raw.planTier
+                : planTier,
+            projectId:
+              typeof raw.projectId === "string" && raw.projectId.length > 0
+                ? raw.projectId
+                : projectId,
+            projectName:
+              typeof raw.projectName === "string" && raw.projectName.length > 0
+                ? raw.projectName
+                : projectName,
+            summary:
+              typeof raw.summary === "string"
+                ? raw.summary
+                : "Instrument the plan already uploaded by Grow.",
             answers,
-            events: planned.map((name) => ({
-              name,
-              route: "",
-              journey: "",
-              why: "",
-            })),
+            events,
             funnels,
+            ...(raw.migration && typeof raw.migration === "object"
+              ? { migration: raw.migration as InstrumentationPlan["migration"] }
+              : {}),
+            ...(typeof raw.planVersion === "number"
+              ? { planVersion: raw.planVersion }
+              : {}),
+            ...(raw.policy && typeof raw.policy === "object"
+              ? { policy: raw.policy as PlanPolicyRef }
+              : {}),
+            ...(raw.route && typeof raw.route === "object"
+              ? { route: raw.route as PlanRouteMeta }
+              : {}),
+            ...(raw.critic && typeof raw.critic === "object"
+              ? { critic: raw.critic as PlanCriticMeta }
+              : {}),
           };
+          if (
+            typeof raw.planHash === "string" &&
+            raw.planHash.length > 0 &&
+            planHashForPlan(candidate) === raw.planHash
+          ) {
+            candidate.planHash = raw.planHash;
+          }
+          plan = candidate;
         }
       } catch {
         plan = null;
@@ -2538,11 +2857,13 @@ async function cloudInit(
 
     if (plan === null) throw new Error("The instrumentation plan is missing.");
     const finalPlan = plan;
+    activePlan = finalPlan;
 
     if (planOnly) {
       const recommended = finalPlan.funnels
         .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
         .filter((event): event is string => Boolean(event));
+      const meta = planMetadataSummary(finalPlan) as PlanMetadataSummary;
       const planned = {
         status: "planned",
         branch: null,
@@ -2550,10 +2871,16 @@ async function cloudInit(
         files: [] as string[],
         summary: finalPlan.summary,
         ...(finalPlan.warnings ? { warnings: finalPlan.warnings } : {}),
+        planHash: meta.planHash,
+        policy: meta.policy,
+        route: meta.route,
+        critic: meta.critic,
+        playbook: meta.playbook,
         plan: {
           events: finalPlan.events.map((event) => ({ name: event.name })),
           funnels: finalPlan.funnels,
           recommended_ahas: recommended,
+          ...meta,
           ...(finalPlan.route ? { route: finalPlan.route } : {}),
           ...(finalPlan.critic ? { critic: finalPlan.critic } : {}),
         },
@@ -2590,7 +2917,7 @@ async function cloudInit(
     view.done("install", install.command);
 
     view.start("track");
-    await instrumentPlanEvents({
+    activeTrack = await instrumentPlanEvents({
       dir,
       env,
       plan: finalPlan,
@@ -2622,6 +2949,7 @@ async function cloudInit(
       const recommended = finalPlan.funnels
         .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
         .filter((event): event is string => Boolean(event));
+      const meta = planMetadataSummary(finalPlan) as PlanMetadataSummary;
       const unchanged = {
         status: "unchanged",
         branch,
@@ -2629,10 +2957,17 @@ async function cloudInit(
         files: [] as string[],
         summary: finalPlan.summary,
         diff: "",
+        planHash: meta.planHash,
+        policy: meta.policy,
+        route: meta.route,
+        critic: meta.critic,
+        playbook: meta.playbook,
+        track: activeTrack,
         plan: {
           events: finalPlan.events.map((event) => ({ name: event.name })),
           funnels: finalPlan.funnels,
           recommended_ahas: recommended,
+          ...meta,
         },
       };
       writeCloudResult(unchanged, env);
@@ -2681,6 +3016,7 @@ async function cloudInit(
       "HEAD",
     ]);
     const diff = patch.code === 0 ? (patch.stdout ?? "").slice(0, 180_000) : "";
+    const meta = planMetadataSummary(finalPlan) as PlanMetadataSummary;
     const result = {
       status: "implemented",
       branch: committed.branch,
@@ -2688,10 +3024,17 @@ async function cloudInit(
       files: committed.files,
       summary: finalPlan.summary,
       diff,
+      planHash: meta.planHash,
+      policy: meta.policy,
+      route: meta.route,
+      critic: meta.critic,
+      playbook: meta.playbook,
+      track: activeTrack,
       plan: {
         events: finalPlan.events.map((event) => ({ name: event.name })),
         funnels: finalPlan.funnels,
         recommended_ahas: recommended,
+        ...meta,
       },
     };
     writeCloudResult(result, env);
@@ -2704,6 +3047,9 @@ async function cloudInit(
     );
     return 0;
   } catch (err) {
+    if (err instanceof LoggedError && (err as TrackError).track) {
+      activeTrack = (err as TrackError).track ?? activeTrack;
+    }
     // Plan-only runs do not have a `track` step. Using it here made the TUI
     // throw "Unknown step track" and hide the real plan error (for example a
     // one-step funnel), so attach failures to the step that actually exists.
