@@ -268,6 +268,46 @@ test("the structural critic rejects weak plans with concrete findings", () => {
   assert.match(findings, /summary is too short/);
 });
 
+test("critic pairs outcome events by explicit action key and common success verbs", () => {
+  const plan = {
+    mode: "instrument",
+    summary: "Instrument two funnels with complete attempt, success and failure coverage.",
+    events: [
+      event("landing_viewed"),
+      event("workspace_created"),
+      event("oauth_start_attempted", { outcome: "attempt", action: "oauth_start", route: "/auth" }),
+      event("oauth_configured", { outcome: "success", action: "oauth_start", route: "/auth" }),
+      event("oauth_start_failed", { outcome: "failure", action: "oauth_start", route: "/auth" }),
+      event("oauth_registered", { outcome: "success", action: "oauth_register", route: "/auth" }),
+      event("oauth_registration_failed", { outcome: "failure", action: "oauth_register", route: "/auth" }),
+      event("oauth_registration_attempted", { outcome: "attempt", action: "oauth_register", route: "/auth" }),
+    ],
+    funnels: [
+      {
+        bucket: "acquisition",
+        label: "Landing to workspace",
+        steps: [
+          { event: "landing_viewed", label: "Landing", role: "entry" },
+          { event: "workspace_created", label: "Workspace", role: "aha" },
+        ],
+      },
+      {
+        bucket: "activation",
+        label: "Workspace to oauth",
+        steps: [
+          { event: "workspace_created", label: "Workspace", role: "entry" },
+          { event: "oauth_configured", label: "Configured", role: "aha" },
+        ],
+      },
+    ],
+  };
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, true, validation.errors.join("\n"));
+  const critic = criticScorePlan(plan);
+  assert.equal(critic.findings.some((f) => /oauth/.test(f)), false);
+  assert.equal(critic.passed, true);
+});
+
 test("the structural critic fails hard validation errors immediately", () => {
   const critic = criticScorePlan({ mode: "instrument", events: [], funnels: [] });
   assert.equal(critic.passed, false);

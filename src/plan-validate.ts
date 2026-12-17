@@ -74,6 +74,11 @@ export function validatePlan(
           errors.push(`${where}.outcome must be one of attempt, success, failure, neutral.`);
         }
       }
+      if (raw.action !== undefined) {
+        if (typeof raw.action !== "string" || raw.action.trim().length === 0) {
+          errors.push(`${where}.action must be a non-empty string when present.`);
+        }
+      }
       if (raw.evidence !== undefined && typeof raw.evidence !== "string") {
         errors.push(`${where}.evidence must be a string when present.`);
       }
@@ -447,7 +452,8 @@ function collectOutcomeCoverage(events: PlanEvent[]): Map<
   for (const event of events) {
     const outcome = inferOutcome(event);
     if (outcome !== "attempt" && outcome !== "success" && outcome !== "failure") continue;
-    const base = eventActionBase(event.name);
+    const explicit = typeof event.action === "string" ? event.action.trim().toLowerCase() : "";
+    const base = explicit || eventActionBase(event.name);
     const bucket = out.get(base) ?? { attempt: false, success: false, failure: false };
     bucket[outcome] = true;
     out.set(base, bucket);
@@ -459,7 +465,7 @@ function inferOutcome(event: PlanEvent): PlanEvent["outcome"] | undefined {
   if (event.outcome) return event.outcome;
   const lower = event.name.toLowerCase();
   if (/_(?:started|attempted|attempt)$/.test(lower)) return "attempt";
-  if (/_(?:succeeded|success|completed|complete|finished)$/.test(lower)) return "success";
+  if (/_(?:succeeded|success|completed|complete|finished|registered|created|configured|connected|saved|copied|accepted|uploaded|passed)$/.test(lower)) return "success";
   if (
     /_(?:failed|failure|abandoned|cancelled|canceled|exceeded|timeout|errored|error|rejected|denied|stopped)$/.test(
       lower,

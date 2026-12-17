@@ -218,24 +218,45 @@ export async function runValidationScripts(input: {
   const pkg = readPackageJson(input.dir);
   if (!pkg) return [];
   const scripts = objectField(pkg.scripts);
-  const runner = detectPackageRunner(input.dir, pkg);
+  let runner = detectPackageRunner(input.dir, pkg);
   const failures: ValidationFailure[] = [];
+  const run = (command: PackageRunner, name: string) =>
+    input.spawnCommand(command, runArgs(command, name), { cwd: input.dir, env: input.env });
   for (const name of input.scripts) {
     const command = scripts[name];
     if (typeof command !== "string" || command.trim().length === 0) continue;
-    const args = runArgs(runner, name);
     let result;
     try {
-      result = await input.spawnCommand(runner, args, { cwd: input.dir, env: input.env });
+      result = await run(runner, name);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      failures.push({
-        step: name,
-        message: `${name} failed to start (${runner} ${args.join(" ")}): ${detail}`,
-      });
-      break;
+      const missingBinary = /ENOENT|not found|no such file/i.test(detail);
+      if (missingBinary && runner !== "npm") {
+        // A repo can carry bun.lock/packageManager metadata while CI or a
+        // contributor only has npm installed; fall back to npm run rather than
+        // failing validation because the preferred runner binary is absent.
+        try {
+          result = await run("npm", name);
+          runner = "npm";
+        } catch (fallbackErr) {
+          const fallbackDetail =
+            fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+          failures.push({
+            step: name,
+            message: `${name} failed to start (${runner} ${runArgs(runner, name).join(" ")}): ${detail}; npm fallback failed: ${fallbackDetail}`,
+          });
+          break;
+        }
+      } else {
+        failures.push({
+          step: name,
+          message: `${name} failed to start (${runner} ${runArgs(runner, name).join(" ")}): ${detail}`,
+        });
+        break;
+      }
     }
-    if (result.code !== 0) {
+    if (result && result.code !== 0) {
+      const args = runArgs(runner, name);
       failures.push({
         step: name,
         message: `${name} failed (${runner} ${args.join(" ")} exited ${result.code}).`,

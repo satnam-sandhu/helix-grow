@@ -237,6 +237,31 @@ test("detectPackageRunner uses packageManager and lockfiles", () => {
   assert.equal(detectPackageRunner(bunRoot), "bun");
 });
 
+test("runValidationScripts falls back to npm when the preferred runner binary is missing", async () => {
+  const root = tempRepo({ name: "app", scripts: { lint: "eslint ." } });
+  fs.writeFileSync(path.join(root, "bun.lock"), "");
+  const calls = [];
+  const failures = await runValidationScripts({
+    dir: root,
+    env: {},
+    spawnCommand: async (command, args) => {
+      calls.push([command, ...args]);
+      if (command === "bun") {
+        const err = new Error("spawn bun ENOENT");
+        err.code = "ENOENT";
+        throw err;
+      }
+      return { code: 0 };
+    },
+    scripts: ["typecheck", "lint"],
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(calls, [
+    ["bun", "run", "lint"],
+    ["npm", "run", "lint", "--silent"],
+  ]);
+});
+
 test("runValidationScripts uses the repo package runner args", async () => {
   const root = tempRepo({ name: "app", scripts: { lint: "eslint ." } });
   fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "");
