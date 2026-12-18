@@ -2106,6 +2106,9 @@ test("init does not set up analytics when the journey map is refused", async () 
       calls.push(href);
       if (href.endsWith("/auth/me")) return json(mePayload());
       if (href.endsWith("/product-dna")) return json(dnaPayload());
+      if (href.endsWith("/grow/plan-requirements")) {
+        return new Response("nope", { status: 404 });
+      }
       if (href.endsWith("/journeys")) {
         return new Response(JSON.stringify({ detail: "no" }), {
           status: 422,

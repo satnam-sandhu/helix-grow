@@ -29,6 +29,12 @@ import {
 } from "./plan.js";
 import { criticScorePlan, validatePlan } from "./plan-validate.js";
 import { resolvePolicy, routePolicy, type Policy, type PolicySignals } from "./policy.js";
+import {
+  eventMappableRequirements,
+  fetchPlanRequirementsOptional,
+  requiredEventConcepts,
+  type PlanRequirementsPayload,
+} from "./plan-requirements.js";
 import { scanRepoEvidence, type RepoEvidence } from "./repo-scan.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import { findProject, type ProjectMatch, type WhoAmI } from "./session.js";
@@ -149,6 +155,32 @@ export async function prepareSetup(input: {
     const gateError = applyGateError(dir, saved, selected.project.id);
     if (gateError) return stop(input.io, quiet, gateError);
   }
+  const savedMatches = Boolean(saved && saved.projectId === selected.project.id);
+  if (savedMatches && saved) {
+    try {
+      const requirements = await fetchPlanRequirementsOptional(
+        client,
+        selected.project.id,
+      );
+      if (requirements) {
+        const validation = validatePlan(saved, {
+          dir,
+          requiredConcepts: requiredEventConcepts(requirements),
+          requirementsHash: requirements.requirements_hash,
+        });
+        if (!validation.ok) {
+          return stop(
+            input.io,
+            quiet,
+            `Saved plan no longer matches current KPI requirements: ${validation.errors.join("; ")} Re-run grow init --plan-only.`,
+          );
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return stop(input.io, quiet, `Could not verify saved plan requirements: ${message}`);
+    }
+  }
   if (saved && saved.projectId === selected.project.id && !input.flags.apply && !input.flags.planOnly) {
     const resumed = await resumePlan({
       io: input.io,
@@ -180,6 +212,22 @@ export async function prepareSetup(input: {
   }
   const answers = stringMap(dna.answers);
   const planTier = typeof dna.plan_tier === "string" ? dna.plan_tier : selected.org.planTier;
+  let requirements: PlanRequirementsPayload | null;
+  try {
+    requirements = await fetchPlanRequirementsOptional(
+      client,
+      selected.project.id,
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return stop(input.io, quiet, `Could not read KPI requirements for planning: ${message}`);
+  }
+  const requiredConcepts = requirements
+    ? eventMappableRequirements(requirements)
+    : [];
+  const requiredConceptIds = requirements
+    ? requiredEventConcepts(requirements)
+    : [];
   const instrumentation = detectInstrumentation(dir);
   let mode: PlanMode = "instrument";
   let existingChoice: "migrate" | "keep" | null = null;
@@ -263,6 +311,8 @@ export async function prepareSetup(input: {
       planFile: PLAN_FILE,
       evidence,
       playbook: playbookText(policy, decision.playbook),
+      requiredConcepts,
+      ...(requirements ? { requirementsHash: requirements.requirements_hash } : {}),
     };
     // Strict critic blocking is a plan-mode gate (--plan-only and --apply).
     // Normal interactive init still records critic metadata and proceeds when
@@ -298,8 +348,20 @@ export async function prepareSetup(input: {
           planVersion: 2,
           policy: policyRef,
           route: routeMeta,
+          ...(requirements
+            ? { requirementsHash: requirements.requirements_hash }
+            : {}),
         });
-        const validation = validatePlan(candidate, { dir, existingEventNames });
+        const validation = validatePlan(candidate, {
+          dir,
+          existingEventNames,
+          ...(requirements
+            ? {
+                requiredConcepts: requiredConceptIds,
+                requirementsHash: requirements.requirements_hash,
+              }
+            : {}),
+        });
         if (!validation.ok) errors = validation.errors;
       } catch (err) {
         errors = [err instanceof Error ? err.message : String(err)];

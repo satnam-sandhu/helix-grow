@@ -13,6 +13,8 @@ export type GlobalFlags = {
   planOnly?: boolean;
   /** Stage two: implement against the existing approved plan (local or HELIX_PLAN_JSON cloud). */
   apply?: boolean;
+  /** Staged cloud run: commit locally and return the patch; no branch push. */
+  noPush?: boolean;
 };
 
 export type Parsed =
@@ -95,6 +97,10 @@ export function parseArgs(argv: string[]): Parsed {
       flags.apply = true;
       continue;
     }
+    if (arg === "--no-push") {
+      flags.noPush = true;
+      continue;
+    }
     if (arg === "--api-url") {
       flags.apiUrl = takeValue(argv, i, "--api-url");
       i += 1;
@@ -175,6 +181,12 @@ export function parseArgs(argv: string[]): Parsed {
   }
   if (flags.planOnly && flags.apply) {
     return { kind: "error", message: "--plan-only and --apply cannot be combined" };
+  }
+  if (flags.noPush && !flags.cloud) {
+    return { kind: "error", message: "--no-push is only valid with --cloud" };
+  }
+  if (flags.noPush && flags.planOnly) {
+    return { kind: "error", message: "--no-push cannot be combined with --plan-only" };
   }
   if (flags.branch !== undefined) {
     if (flags.branch.trim().length === 0) {

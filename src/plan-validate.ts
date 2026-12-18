@@ -29,7 +29,12 @@ export type CriticScore = {
 
 export function validatePlan(
   plan: unknown,
-  options: { dir?: string; existingEventNames?: string[] } = {},
+  options: {
+    dir?: string;
+    existingEventNames?: string[];
+    requiredConcepts?: string[];
+    requirementsHash?: string;
+  } = {},
 ): PlanValidation {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -186,6 +191,7 @@ export function validatePlan(
 
   validatePropertyConcepts(plan.propertyConcepts, errors);
   validateIdentityMap(plan.identityMap, errors);
+  validateRequiredConceptDecisions(plan, eventConcepts, options, errors);
 
   if (mode === "migrate") {
     const migration = plan.migration;
@@ -237,6 +243,81 @@ export function validatePlan(
   }
 
   return { ok: errors.length === 0, errors, warnings };
+}
+
+function validateRequiredConceptDecisions(
+  plan: Record<string, unknown>,
+  eventConcepts: Map<string, string>,
+  options: {
+    requiredConcepts?: string[];
+    requirementsHash?: string;
+  },
+  errors: string[],
+): void {
+  const unmappedRaw = plan.unmappedConcepts;
+  const unmapped = new Map<string, string>();
+  if (unmappedRaw !== undefined) {
+    if (!Array.isArray(unmappedRaw)) {
+      errors.push("plan.unmappedConcepts must be an array when present.");
+    } else {
+      unmappedRaw.forEach((raw, index) => {
+        const where = `unmappedConcepts[${index}]`;
+        if (!isRecord(raw)) {
+          errors.push(`${where} must be an object.`);
+          return;
+        }
+        const concept = validateConceptField(raw.concept, `${where}.concept`, errors);
+        const reasonText = typeof raw.reason === "string" ? raw.reason.trim() : "";
+        if (!reasonText) {
+          errors.push(`${where}.reason must be a non-empty string.`);
+        }
+        if (!concept) return;
+        if (unmapped.has(concept)) {
+          errors.push(`Duplicate unmapped concept: ${concept}.`);
+          return;
+        }
+        unmapped.set(concept, reasonText || "no_supporting_event");
+      });
+    }
+  }
+  const mapped = new Set(eventConcepts.values());
+  const required = options.requiredConcepts
+    ? [...new Set(options.requiredConcepts.map((item) => item.trim()).filter(Boolean))]
+    : undefined;
+  if (required) {
+    const requiredSet = new Set(required);
+    for (const concept of required) {
+      const isMapped = mapped.has(concept);
+      const isUnmapped = unmapped.has(concept);
+      if (isMapped && isUnmapped) {
+        errors.push(
+          `Concept "${concept}" is both mapped to an event and listed in unmappedConcepts.`,
+        );
+      } else if (!isMapped && !isUnmapped) {
+        errors.push(
+          `Required KPI concept "${concept}" is neither mapped to an event nor listed in unmappedConcepts.`,
+        );
+      }
+    }
+    for (const concept of unmapped.keys()) {
+      if (!requiredSet.has(concept)) {
+        errors.push(
+          `unmappedConcepts entry "${concept}" is not an event-mappable required KPI concept.`,
+        );
+      }
+    }
+  }
+  if (options.requirementsHash !== undefined) {
+    const planHashValue =
+      typeof plan.requirementsHash === "string" ? plan.requirementsHash.trim() : "";
+    if (!planHashValue) {
+      errors.push("plan.requirementsHash is required when KPI requirements are available.");
+    } else if (planHashValue !== options.requirementsHash) {
+      errors.push(
+        "KPI requirements changed since the plan was drafted; re-run planning.",
+      );
+    }
+  }
 }
 
 function validateConceptField(

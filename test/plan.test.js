@@ -987,3 +987,67 @@ test("planBrief asks for canonical concepts, property concepts and identity maps
   assert.match(prompt, /activation/);
   assert.match(prompt, /entityType/);
 });
+
+test("a drifted model plan is normalized before strict validation", () => {
+  const plan = completePlan({
+    mode: "migrate",
+    planTier: "pro",
+    projectId: "proj_drift",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [] },
+    model: {
+      summary: "Migrate PostHog to Cauldron.",
+      ahaEnds: ["deployment_completed"],
+      events: [
+        {
+          name: "deployment_completed",
+          description: "MCP server is live.",
+          outcome: "milestone",
+          concepts: ["deployment", "activation"],
+          entityTypes: ["deployment", "user"],
+          hints: [{ file: "components/PostHogProvider.tsx", lines: "24-27", surface: "deploy" }],
+        },
+        {
+          name: "deployment_started",
+          description: "User starts a deploy.",
+          why: "Attempt before deployment_completed.",
+          outcome: "attempt",
+          action: "deployment",
+          hints: [{ file: "components/PostHogProvider.tsx" }],
+        },
+      ],
+      funnels: [
+        {
+          name: "Launch to live endpoint",
+          bucket: "activation",
+          steps: ["deployment_started", "deployment_completed"],
+          endsWith: "deployment_completed",
+        },
+      ],
+      migration: {
+        providers: ["posthog"],
+        notes: [],
+        gaps: [],
+        eventMap: { "posthog.capture('deployment_started')": "cauldron.track('deployment_started')" },
+      },
+    },
+    existing: { providers: [{ id: "posthog", name: "PostHog", evidence: [] }], cauldron: false },
+  });
+  assert.equal(plan.events.length, 2);
+  assert.equal(plan.events[0].route, "components/PostHogProvider.tsx");
+  assert.equal(plan.events[0].why, "MCP server is live.");
+  assert.equal(plan.events[0].concept, "activation");
+  assert.equal(plan.events[0].entityType, "user");
+  assert.deepEqual(plan.funnels[0].steps, [
+    { event: "deployment_started", label: "deployment_started", role: "entry" },
+    { event: "deployment_completed", label: "deployment_completed", role: "aha" },
+  ]);
+  assert.equal(plan.funnels[0].label, "Launch to live endpoint");
+  assert.deepEqual(plan.migration.eventMap, [
+    {
+      from: "posthog.capture('deployment_started')",
+      to: "cauldron.track('deployment_started')",
+    },
+  ]);
+});

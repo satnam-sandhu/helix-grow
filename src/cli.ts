@@ -51,6 +51,12 @@ import {
   type PlanRouteMeta,
 } from "./plan.js";
 import { criticScorePlan, validatePlan } from "./plan-validate.js";
+import {
+  eventMappableRequirements,
+  fetchPlanRequirementsOptional,
+  readEnvPlanRequirements,
+  requiredEventConcepts,
+} from "./plan-requirements.js";
 import { resolvePolicy, routePolicy, type PolicySignals } from "./policy.js";
 import { scanRepoEvidence } from "./repo-scan.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
@@ -84,6 +90,7 @@ import {
   staleIngestHost,
   writePackageDependency,
   writeProjectEnv,
+  writeCloudEnvExample,
   type InstallCommand,
   type SpawnCommand,
 } from "./init.js";
@@ -745,6 +752,10 @@ function cloudPlanUploadPlan(
     })),
     funnels: plan.funnels,
     recommended_ahas: recommended,
+    ...(plan.unmappedConcepts !== undefined
+      ? { unmapped_concepts: plan.unmappedConcepts }
+      : {}),
+    ...(plan.requirementsHash ? { requirements_hash: plan.requirementsHash } : {}),
     ...(propertyConcepts.length > 0 ? { properties: propertyConcepts } : {}),
     ...(identityMap.length > 0 ? { identity_map: identityMap } : {}),
   };
@@ -1637,6 +1648,19 @@ async function sync(
   if (plan && funnels.length > 0) {
     view.start("funnels");
     try {
+      const requirements = await fetchPlanRequirementsOptional(client, projectId);
+      if (requirements) {
+        const validation = validatePlan(plan, {
+          dir,
+          requiredConcepts: requiredEventConcepts(requirements),
+          requirementsHash: requirements.requirements_hash,
+        });
+        if (!validation.ok) {
+          throw new Error(
+            `Saved plan no longer matches current KPI requirements: ${validation.errors.join("; ")} Re-run grow init --plan-only.`,
+          );
+        }
+      }
       await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
       view.done("funnels");
     } catch (err) {
@@ -2577,6 +2601,18 @@ async function cloudInit(
     flags.branch?.trim() ||
     env.HELIX_HEAD_BRANCH?.trim() ||
     `helix/instrumentation-${projectId.slice(0, 8)}`;
+  const noPush = flags.noPush === true;
+
+  const requirements = readEnvPlanRequirements(env);
+  const requiredConcepts = requirements ? eventMappableRequirements(requirements) : [];
+  const requiredConceptIds = requirements ? requiredEventConcepts(requirements) : [];
+  const requirementsHash = requirements?.requirements_hash;
+  const planRequirementOptions = requirements
+    ? {
+        requiredConcepts: requiredConceptIds,
+        requirementsHash,
+      }
+    : {};
 
   const planOnly = flags.planOnly === true;
   const apply = flags.apply === true;
@@ -2654,7 +2690,7 @@ async function cloudInit(
       const fetched = await gitRun(spawnCommand, dir, env, [
         "fetch",
         "--depth",
-        "1",
+        noPush ? "2" : "1",
         "origin",
         `refs/heads/${branch}`,
       ]);
@@ -2720,17 +2756,43 @@ async function cloudInit(
           ) {
             preloadError = "The plan did not pass the critic gate. Run grow init --cloud --plan-only again.";
           }
+          const eventConceptMap = new Map<string, { concept?: string; entityType?: string }>();
+          if (Array.isArray(raw.event_concepts)) {
+            for (const item of raw.event_concepts) {
+              if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+              const row = item as Record<string, unknown>;
+              const event = typeof row.event === "string" ? row.event.trim() : "";
+              const concept = typeof row.concept === "string" ? row.concept.trim() : "";
+              if (!event || !concept) continue;
+              eventConceptMap.set(event, {
+                concept,
+                ...(typeof row.entity_type === "string" && row.entity_type.trim()
+                  ? { entityType: row.entity_type.trim() }
+                  : {}),
+              });
+            }
+          }
           const fullEvents = rawEvents.every(
             (item) => item && typeof item === "object" && !Array.isArray(item),
           );
           const events: InstrumentationPlan["events"] = fullEvents
-            ? (rawEvents as InstrumentationPlan["events"])
-            : planned.map((name) => ({
-                name,
-                route: "",
-                journey: "",
-                why: "",
-              }));
+            ? (rawEvents as InstrumentationPlan["events"]).map((event) => ({
+                ...event,
+                route: event.route || event.name,
+                journey: event.journey || event.name,
+                why: event.why || "Saved instrumentation plan.",
+              }))
+            : planned.map((name) => {
+                const concept = eventConceptMap.get(name);
+                return {
+                  name,
+                  route: name,
+                  journey: name,
+                  why: "Saved instrumentation plan.",
+                  ...(concept?.concept ? { concept: concept.concept } : {}),
+                  ...(concept?.entityType ? { entityType: concept.entityType } : {}),
+                };
+              });
           const rawMode = raw.mode;
           const planMode: InstrumentationPlan["mode"] =
             rawMode === "instrument" || rawMode === "migrate" || rawMode === "funnels-only"
@@ -2784,6 +2846,21 @@ async function cloudInit(
             ...(raw.critic && typeof raw.critic === "object"
               ? { critic: raw.critic as PlanCriticMeta }
               : {}),
+            ...(Array.isArray(raw.unmappedConcepts)
+              ? {
+                  unmappedConcepts: raw.unmappedConcepts as InstrumentationPlan["unmappedConcepts"],
+                }
+              : Array.isArray(raw.unmapped_concepts)
+                ? {
+                    unmappedConcepts:
+                      raw.unmapped_concepts as InstrumentationPlan["unmappedConcepts"],
+                  }
+                : {}),
+            ...(typeof raw.requirementsHash === "string"
+              ? { requirementsHash: raw.requirementsHash }
+              : typeof raw.requirements_hash === "string"
+                ? { requirementsHash: raw.requirements_hash }
+                : {}),
           };
           if (
             typeof raw.planHash === "string" &&
@@ -2792,7 +2869,27 @@ async function cloudInit(
           ) {
             candidate.planHash = raw.planHash;
           }
-          plan = candidate;
+          // Staging payloads may carry event concepts separately from names.
+          if (Array.isArray(raw.event_concepts)) {
+            const byName = new Map(
+              candidate.events.map((event) => [event.name, event]),
+            );
+            for (const [eventName, entry] of eventConceptMap) {
+              const target = byName.get(eventName);
+              if (!target) continue;
+              target.concept = entry.concept;
+              if (entry.entityType) target.entityType = entry.entityType;
+            }
+          }
+          const preloadedValidation = validatePlan(candidate, {
+            dir,
+            ...planRequirementOptions,
+          });
+          if (!preloadedValidation.ok) {
+            preloadError = `Saved plan no longer matches current KPI requirements: ${preloadedValidation.errors.join("; ")} Re-run grow init --cloud --plan-only.`;
+          } else {
+            plan = candidate;
+          }
         }
       } catch {
         plan = null;
@@ -2853,6 +2950,8 @@ async function cloudInit(
           existing: detection,
           evidence,
           playbook,
+          requiredConcepts,
+          ...(requirementsHash ? { requirementsHash } : {}),
         }),
         spawnCommand,
       });
@@ -2879,8 +2978,12 @@ async function cloudInit(
         planVersion: 2,
         policy: policyRef,
         route: routeMeta,
+        ...(requirementsHash ? { requirementsHash } : {}),
       });
-      const validation = validatePlan(completed, { dir });
+      const validation = validatePlan(completed, {
+        dir,
+        ...planRequirementOptions,
+      });
       if (!validation.ok) {
         throw new Error(`Plan validation failed: ${validation.errors.join("; ")}`);
       }
@@ -2940,7 +3043,11 @@ async function cloudInit(
     const spec = sdkSpec(env);
     view.start("sdk");
     writePackageDependency(dir, spec);
-    writeProjectEnv(dir, cauldronKey, ingestUrl, names);
+    if (noPush) {
+      writeCloudEnvExample(dir, names);
+    } else {
+      writeProjectEnv(dir, cauldronKey, ingestUrl, names);
+    }
     view.done("sdk", frameworkName(framework));
 
     view.start("install");
@@ -2991,10 +3098,19 @@ async function cloudInit(
         .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
         .filter((event): event is string => Boolean(event));
       const meta = planMetadataSummary(finalPlan) as PlanMetadataSummary;
+      let unchangedBaseSha: string | undefined;
+      if (noPush) {
+        const base = await gitRun(spawnCommand, dir, env, ["rev-parse", `${commit}^`]);
+        unchangedBaseSha = (base.stdout ?? "").trim();
+        if (base.code !== 0 || unchangedBaseSha.length === 0 || unchangedBaseSha === commit) {
+          throw new LoggedError("Could not resolve the base commit for this branch.", toolLog(base));
+        }
+      }
       const unchanged = {
         status: "unchanged",
         branch,
         commit,
+        ...(noPush ? { delivery: "already_remote", base_sha: unchangedBaseSha } : {}),
         files: [] as string[],
         summary: finalPlan.summary,
         diff: "",
@@ -3031,17 +3147,29 @@ async function cloudInit(
         "Generated by helix-grow.",
       ].join("\n"),
       spawnCommand,
+      rejectSecrets: noPush,
+      disableSigning: noPush,
     });
     view.done("commit", `${committed.branch} @ ${committed.commit.slice(0, 7)}`);
 
     view.start("report");
-    const pushed = await spawnCommand(
-      "git",
-      ["push", "origin", `HEAD:refs/heads/${committed.branch}`],
-      { cwd: dir, env },
-    );
-    if (pushed.code !== 0) {
-      throw new LoggedError("Could not push the instrumentation branch.", toolLog(pushed));
+    if (!noPush) {
+      const pushed = await spawnCommand(
+        "git",
+        ["push", "origin", `HEAD:refs/heads/${committed.branch}`],
+        { cwd: dir, env },
+      );
+      if (pushed.code !== 0) {
+        throw new LoggedError("Could not push the instrumentation branch.", toolLog(pushed));
+      }
+    }
+    let baseSha: string | undefined;
+    if (noPush) {
+      const base = await gitRun(spawnCommand, dir, env, ["rev-parse", `${committed.commit}^`]);
+      baseSha = (base.stdout ?? "").trim();
+      if (base.code !== 0 || baseSha.length === 0 || baseSha === committed.commit) {
+        throw new LoggedError("Could not resolve the base commit for the staged patch.", toolLog(base));
+      }
     }
     const recommended = finalPlan.funnels
       .map((funnel) => funnel.steps.find((step) => step.role === "aha")?.event)
@@ -3060,6 +3188,7 @@ async function cloudInit(
       status: "implemented",
       branch: committed.branch,
       commit: committed.commit,
+      ...(noPush ? { delivery: "staged_local", base_sha: baseSha } : {}),
       files: committed.files,
       summary: finalPlan.summary,
       diff,
@@ -3080,7 +3209,9 @@ async function cloudInit(
       io,
       flags.json,
       { ok: true, implementation: result },
-      `Instrumentation PR ready on ${committed.branch}.`,
+      noPush
+        ? `Instrumentation staged on ${committed.branch}.`
+        : `Instrumentation PR ready on ${committed.branch}.`,
     );
     return 0;
   } catch (err) {
@@ -3124,6 +3255,41 @@ async function commitExperiment(input: {
   });
 }
 
+async function assertNoSecretsStaged(input: {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  spawnCommand: SpawnCommand;
+}): Promise<void> {
+  const names = await gitRun(input.spawnCommand, input.dir, input.env, [
+    "diff",
+    "--cached",
+    "--name-only",
+  ]);
+  const files = (names.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const forbidden = files.find((file) => {
+    const base = path.basename(file);
+    return base === ".env" || (base.startsWith(".env.") && base !== ".env.example");
+  });
+  if (forbidden) {
+    await gitRun(input.spawnCommand, input.dir, input.env, ["reset", "-q"]);
+    throw new Error(`Refusing to stage secret env file ${forbidden}.`);
+  }
+  const diff = await gitRun(input.spawnCommand, input.dir, input.env, ["diff", "--cached"]);
+  const text = diff.stdout ?? "";
+  const known = [
+    input.env.HELIX_CAULDRON_KEY,
+    input.env.HELIX_GATEWAY_TOKEN,
+    input.env.HELIX_RUN_TOKEN,
+    input.env.HELIX_REPO_TOKEN,
+  ].filter((value): value is string => Boolean(value && value.trim().length >= 8));
+  const leaked = known.find((value) => text.includes(value));
+  const pattern = /(hx_live_[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+  if (leaked || pattern.test(text)) {
+    await gitRun(input.spawnCommand, input.dir, input.env, ["reset", "-q"]);
+    throw new Error("Refusing to commit a staged change that contains a secret.");
+  }
+}
+
 async function commitOnBranch(input: {
   dir: string;
   env: NodeJS.ProcessEnv;
@@ -3131,6 +3297,8 @@ async function commitOnBranch(input: {
   subject: string;
   body: string;
   spawnCommand: SpawnCommand;
+  rejectSecrets?: boolean;
+  disableSigning?: boolean;
 }): Promise<{ branch: string; commit: string; files: string[] }> {
   const current = await gitRun(input.spawnCommand, input.dir, input.env, [
     "rev-parse",
@@ -3169,14 +3337,18 @@ async function commitOnBranch(input: {
   if (added.code !== 0) {
     throw new LoggedError("Could not stage the change.", toolLog(added));
   }
+  if (input.rejectSecrets) {
+    await assertNoSecretsStaged({
+      dir: input.dir,
+      env: input.env,
+      spawnCommand: input.spawnCommand,
+    });
+  }
 
-  const committed = await gitRun(input.spawnCommand, input.dir, input.env, [
-    "commit",
-    "-m",
-    input.subject,
-    "-m",
-    input.body,
-  ]);
+  const commitArgs = input.disableSigning
+    ? ["-c", "commit.gpgsign=false", "commit", "-m", input.subject, "-m", input.body]
+    : ["commit", "-m", input.subject, "-m", input.body];
+  const committed = await gitRun(input.spawnCommand, input.dir, input.env, commitArgs);
   if (committed.code !== 0) {
     throw new LoggedError("Could not commit the change.", toolLog(committed));
   }

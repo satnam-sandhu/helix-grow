@@ -420,6 +420,22 @@ export function writeProjectEnv(targetDir: string, key: string, host: string, na
   fs.writeFileSync(ignorePath, ensureIgnore(ignore, ENV_FILE));
 }
 
+export function writeCloudEnvExample(targetDir: string, names: EnvNames = envNames("node")): void {
+  // Cloud runs never write the real tracking key into the customer working tree.
+  const file = path.join(targetDir, ".env.example");
+  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const lines = current.split(/\r?\n/);
+  const keys = new Set(
+    lines
+      .map((line) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1])
+      .filter((key): key is string => Boolean(key)),
+  );
+  const missing = [names.key, names.host].filter((key) => !keys.has(key));
+  if (missing.length === 0) return;
+  const prefix = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+  fs.writeFileSync(file, `${current}${prefix}${missing.map((key) => `${key}=`).join("\n")}\n`);
+}
+
 export function writePackageDependency(targetDir: string, spec: string = SDK_SPEC): boolean {
   const file = path.join(targetDir, "package.json");
   if (!fs.existsSync(file)) return false;

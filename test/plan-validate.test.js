@@ -430,3 +430,49 @@ test("parseCriticResult handles fenced JSON and normalizes findings", () => {
   assert.throws(() => parseCriticResult("not json"), /valid JSON/);
   assert.throws(() => parseCriticResult('{"findings":[]}'), /numeric score/);
 });
+
+test("required KPI concepts must be mapped or explicitly unmapped", () => {
+  const plan = strongPlan();
+  plan.events[0].concept = "signup";
+  plan.unmappedConcepts = [{ concept: "purchase", reason: "no_supporting_event" }];
+  plan.requirementsHash = "hash-1";
+  const options = {
+    requiredConcepts: ["signup", "purchase"],
+    requirementsHash: "hash-1",
+  };
+  assert.equal(validatePlan(plan, options).ok, true);
+
+  const missing = strongPlan();
+  missing.events[0].concept = "signup";
+  missing.requirementsHash = "hash-1";
+  const missingResult = validatePlan(missing, options);
+  assert.equal(missingResult.ok, false);
+  assert.ok(
+    missingResult.errors.some((error) => /purchase.*neither mapped/.test(error)),
+  );
+
+  const conflict = strongPlan();
+  conflict.events[0].concept = "signup";
+  conflict.unmappedConcepts = [{ concept: "signup", reason: "no_supporting_event" }];
+  conflict.requirementsHash = "hash-1";
+  assert.equal(validatePlan(conflict, options).ok, false);
+
+  const stale = strongPlan();
+  stale.events[0].concept = "signup";
+  stale.unmappedConcepts = [{ concept: "purchase", reason: "no_supporting_event" }];
+  stale.requirementsHash = "old-hash";
+  const staleResult = validatePlan(stale, options);
+  assert.equal(staleResult.ok, false);
+  assert.ok(staleResult.errors.some((error) => /requirements changed/.test(error)));
+
+  const extraUnmapped = strongPlan();
+  extraUnmapped.events[0].concept = "signup";
+  extraUnmapped.unmappedConcepts = [
+    { concept: "purchase", reason: "no_supporting_event" },
+    { concept: "activation", reason: "no_supporting_event" },
+  ];
+  extraUnmapped.requirementsHash = "hash-1";
+  const extraResult = validatePlan(extraUnmapped, options);
+  assert.equal(extraResult.ok, false);
+  assert.ok(extraResult.errors.some((error) => /activation.*not an event-mappable/.test(error)));
+});

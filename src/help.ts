@@ -47,6 +47,7 @@ Flags
   --project <id>    With init: use this project without asking (needs Product DNA complete)
   --plan-only       With init (local or --cloud): plan and save only; no source edits or key minting
   --apply           With init (local or --cloud): apply the existing approved plan after hash/critic checks
+  --no-push         With init --cloud: commit the instrumentation locally and stage it; no branch push
   --branch <name>   With exp implement: branch to commit the change on (default helix/experiment-<code>)
   --api-url <url>   Helix engine (default https://helix-engine.wekan.company; HELIX_API_URL overrides)
   --install-dir     Repository OpenCode edits (default: the current directory)
