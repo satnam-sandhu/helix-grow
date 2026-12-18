@@ -263,25 +263,36 @@ after the step. `--json` prints no steps. Do not inherit a child process's stdio
 
 ## Releasing
 
-Publish from your machine — no CI required:
+Publish from your machine — no CI and no per-release prompts:
 
 ```bash
-npm login                                # once, if you are not signed in
-bash scripts/release.sh --publish patch  # or minor / major
+# One-time: create a granular npm token with read+write access to helix-grow
+# and "Bypass two-factor authentication" enabled, then put it in ~/.npmrc:
+#   //registry.npmjs.org/:_authToken=npm_...
+# (or export NPM_TOKEN when running the release command).
+
+cd cli/grow
+npm run release:publish -- patch   # or minor / major
 ```
 
-The script checks for a clean tree, refuses an already-published version, runs
-`npm test`, bumps `package.json` and the lockfile, runs
-`npm publish --access public`, then commits, tags `vX.Y.Z`, and pushes. It tells
-you if the version is not live yet.
+`npm run release:publish -- patch` runs `scripts/release.sh --publish --yes`.
+The script checks for a clean tree, on `main`, with valid npm auth, refuses an
+already-published version, runs `npm test`, bumps `package.json` and the
+lockfile, publishes with `npm publish --access public`, then commits, tags
+`vX.Y.Z`, and pushes. It tells you if the version is not live yet.
+
+`NPM_TOKEN=npm_... npm run release:publish -- patch` works too; the token is
+passed to npm through a temporary config file and removed on exit.
+
+The interactive `bash scripts/release.sh --publish patch` asks for confirmation
+first. `bash scripts/release.sh patch` without `--publish` only commits and
+tags.
 
 If the account uses staged publishing, `npm publish` parks the version in the
 staging queue. A maintainer must approve it with 2FA at
 `https://www.npmjs.com/settings/<user>/staged-packages` before anyone can
-install it.
-
-`bash scripts/release.sh patch` without `--publish` only commits and tags.
+install it. An npm token with 2FA bypass publishes without that prompt.
 
 GitHub Actions is optional: `.github/workflows/publish.yml` publishes on `v*`
-tag pushes with provenance, and needs the `NPM_TOKEN` secret plus a runner that
-is not billing-locked.
+tag pushes with provenance, and needs the `NPM_TOKEN` secret plus an Actions
+runner that is not billing-locked.

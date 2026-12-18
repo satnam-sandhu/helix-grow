@@ -39,7 +39,8 @@
     "prepack": "npm run build",
     "prepublishOnly": "npm test",
     "grow": "node dist/index.js",
-    "release": "bash scripts/release.sh"
+    "release": "bash scripts/release.sh",
+    "release:publish": "bash scripts/release.sh --publish --yes"
   },
   "engines": {
     "node": ">=22"

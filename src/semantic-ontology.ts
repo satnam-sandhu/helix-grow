@@ -2,7 +2,7 @@
 // engine/app/services/semantic/seed/concept_ontology.v1.yaml.
 // Do not edit by hand; re-run the generator when the engine ontology changes.
 
-export const SEMANTIC_ONTOLOGY_VERSION = "0.1.0";
+export const SEMANTIC_ONTOLOGY_VERSION = "0.2.0";
 
 export const SEMANTIC_CONCEPT_IDS: readonly string[] = [
   "abandoned_carts_messaged",
@@ -43,7 +43,6 @@ export const SEMANTIC_CONCEPT_IDS: readonly string[] = [
   "available_supply_units",
   "avg_gas_paid",
   "avg_invite_cycle_days",
-  "avg_invites_sent_per_user",
   "avg_tx_value",
   "banks_linked",
   "billable_hours",
@@ -105,8 +104,8 @@ export const SEMANTIC_CONCEPT_IDS: readonly string[] = [
   "instructor_payouts",
   "intake_forms_completed",
   "intake_forms_started",
-  "invite_conversion_rate",
-  "invites_producing_active_user",
+  "integration_working",
+  "invite_accepted",
   "invites_sent",
   "k_factor",
   "keys_with_test_call",
@@ -197,7 +196,6 @@ export const SEMANTIC_CONCEPT_IDS: readonly string[] = [
   "signups_playing_first_video",
   "signups_receiving_first_output",
   "signups_visiting_docs",
-  "signups_with_working_integration",
   "stars",
   "subscription",
   "suggestions_applied",

@@ -7,12 +7,16 @@
 # Usage:
 #   bash scripts/release.sh patch              # 0.1.0 -> 0.1.1, tag + push only
 #   bash scripts/release.sh --publish patch    # also run `npm publish` here
-#   bash scripts/release.sh --yes patch        # skip the confirmation prompt
-#   bash scripts/release.sh --publish --yes minor
+#   bash scripts/release.sh --publish --yes minor   # non-interactive
+#   NPM_TOKEN=npm_... bash scripts/release.sh --publish --yes patch
 #
-# Publishing from this machine needs an npm session with 2FA (run `npm login`
-# first) or a granular token in .npmrc. If the account uses staged publishing,
-# the version lands in the staged queue and still needs a 2FA approval at
+# One-time auth setup for unattended publishing: create a granular npm token
+# with read+write access to helix-grow and "Bypass two-factor authentication"
+# at https://www.npmjs.com/settings/<user>/tokens, then either put it in
+# ~/.npmrc (//registry.npmjs.org/:_authToken=npm_...) or export NPM_TOKEN.
+#
+# If the account uses staged publishing, the version lands in the staged queue
+# and still needs a 2FA approval at
 # https://www.npmjs.com/settings/<user>/staged-packages.
 set -euo pipefail
 
@@ -22,7 +26,7 @@ PACKAGE="helix-grow"
 RELEASE_BRANCH="${RELEASE_BRANCH:-main}"
 
 usage() {
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 bump=""
@@ -75,8 +79,24 @@ if [ "$branch" != "$RELEASE_BRANCH" ]; then
   exit 1
 fi
 
+tmp_npmrc=""
+cleanup() {
+  if [ -n "$tmp_npmrc" ]; then
+    rm -f "$tmp_npmrc"
+  fi
+}
+trap cleanup EXIT
+
+if [ -n "${NPM_TOKEN:-}" ]; then
+  tmp_npmrc="$(mktemp "${TMPDIR:-/tmp}/helix-grow-npmrc.XXXXXX")"
+  chmod 600 "$tmp_npmrc"
+  printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" >"$tmp_npmrc"
+  export NPM_CONFIG_USERCONFIG="$tmp_npmrc"
+fi
+
 if [ "$publish_local" -eq 1 ] && ! npm whoami >/dev/null 2>&1; then
-  echo "Not logged in to npm. Run 'npm login' first, then retry." >&2
+  echo "Not logged in to npm (or the token is expired/revoked, e.g. HTTP 401)." >&2
+  echo "Run 'npm login', or create a granular token with 2FA bypass and set NPM_TOKEN / ~/.npmrc." >&2
   exit 1
 fi
 
