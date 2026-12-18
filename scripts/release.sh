@@ -191,7 +191,9 @@ if [ "$publish_local" -eq 1 ]; then
   if [ -z "$live" ]; then
     echo
     echo "npm accepted the upload, but $PACKAGE@$next_version is not live yet."
-    echo "If staged publishing is on, approve it at:"
+    echo "Registry processing can take a few minutes; check again with:"
+    echo "  npm view $PACKAGE@$next_version version"
+    echo "If it is still missing after that and staged publishing is on, approve it at:"
     echo "  https://www.npmjs.com/settings/$(npm whoami)/staged-packages"
   fi
 fi
