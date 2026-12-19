@@ -11,7 +11,7 @@ const PLAN_MODES = ["instrument", "migrate", "funnels-only"] as const;
 const OUTCOMES = ["attempt", "success", "failure", "neutral"] as const;
 const FUNNEL_BUCKETS = ["activation", "acquisition", "monetization"] as const;
 const STEP_ROLES = ["entry", "connecting", "aha"] as const;
-const SNAKE_CASE = /^[a-z][a-z0-9_]*$/;
+const SNAKE_CASE = /^\$?[a-z][a-z0-9_]*$/;
 const MAX_PROPERTY_CONCEPTS = 500;
 const MAX_IDENTITY_LINKS = 100;
 
@@ -499,7 +499,8 @@ function requireNonEmptyString(value: unknown, where: string, errors: string[]):
  * - Funnel quality: at least two funnels (-1 if fewer), at least one activation
  *   funnel (-1 if none), duplicate funnel definitions cost up to 2.
  * - Outcome coverage: no failure events costs 2; each failure action base missing
- *   an attempt or success pair costs 1 (capped at 3 deductions).
+ *   an attempt or success pair costs 1 (capped at 2 deductions so a few existing
+ *   unpaired source events do not block an otherwise complete plan).
  * - Completeness: fewer than three events costs 1; a very short summary costs 1.
  *
  * Hard validation errors put the score at 0-2 and fail immediately.
@@ -573,7 +574,7 @@ export function criticScorePlan(
           .join(" and ");
         return { base, missing };
       });
-    for (const item of unpaired.slice(0, 3)) {
+    for (const item of unpaired.slice(0, 2)) {
       deduct(
         1,
         `Failure events for "${item.base}" are missing paired ${item.missing} event(s).`,

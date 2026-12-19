@@ -32,7 +32,7 @@ test("a pinned spec is what package.json records", () => {
   const dir = repo({ dependencies: { react: "^19" } });
   assert.equal(writePackageDependency(dir, "helix-cauldron@0.2.0"), true);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-  assert.equal(saved.dependencies["helix-cauldron"], "helix-cauldron@0.2.0");
+  assert.equal(saved.dependencies["helix-cauldron"], "0.2.0");
   assert.equal(saved.dependencies.react, "^19");
   assert.equal(sdkDeclared(dir, "helix-cauldron@0.2.0"), true);
   assert.equal(sdkDeclared(dir, "file:.helix/cauldron"), false);

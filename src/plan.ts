@@ -1496,9 +1496,13 @@ function uniqueName(name: string, used: Set<string>): string {
 
 function cleanName(value: unknown): string {
   if (typeof value !== "string") return "";
-  return value
-    .trim()
-    .toLowerCase()
+  const raw = value.trim().toLowerCase();
+  // PostHog/Cauldron's built-in pageview event is `$pageview`; keep the `$`.
+  if (raw.startsWith("$")) {
+    const rest = raw.slice(1).replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    return rest.length > 0 ? `$${rest}` : "";
+  }
+  return raw
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
 }

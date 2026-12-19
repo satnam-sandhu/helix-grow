@@ -45,6 +45,13 @@ export function ensureIgnore(text: string, entry: string): string {
   return `${base}${entry}\n`;
 }
 
+/** The version/range written into package.json for a pinned package spec. */
+export function packageDependencySpec(spec: string = SDK_SPEC): string {
+  const value = spec.trim();
+  const prefix = `${SDK_PACKAGE}@`;
+  return value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
+
 export function addFileDependency(
   pkg: Record<string, unknown>,
   spec: string = SDK_SPEC,
@@ -52,10 +59,11 @@ export function addFileDependency(
   const current = pkg.dependencies;
   const dependencies =
     current && typeof current === "object" ? { ...(current as Record<string, unknown>) } : {};
-  if (dependencies[SDK_PACKAGE] === spec) {
+  const dependency = packageDependencySpec(spec);
+  if (dependencies[SDK_PACKAGE] === dependency) {
     return { pkg, changed: false };
   }
-  dependencies[SDK_PACKAGE] = spec;
+  dependencies[SDK_PACKAGE] = dependency;
   return { pkg: { ...pkg, dependencies }, changed: true };
 }
 
@@ -75,7 +83,7 @@ export function sdkDeclared(targetDir: string, spec: string): boolean {
   if (!fs.existsSync(file)) return false;
   try {
     const pkg = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-    return objectField(pkg.dependencies)[SDK_PACKAGE] === spec;
+    return objectField(pkg.dependencies)[SDK_PACKAGE] === packageDependencySpec(spec);
   } catch {
     return false;
   }
@@ -281,7 +289,7 @@ export function installBrief(input: {
   sdkSpec?: string;
 }): string {
   const names = envNames(input.framework);
-  const spec = input.sdkSpec?.trim() || SDK_SPEC;
+  const spec = packageDependencySpec(input.sdkSpec?.trim() || SDK_SPEC);
   const sdkSource = `package.json already depends on ${SDK_PACKAGE} at ${spec}, which is installed.`;
   const next =
     input.framework === "next"
