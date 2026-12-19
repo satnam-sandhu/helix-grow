@@ -11,8 +11,11 @@ Design notes live in the Helix repo at `docs/GROW_CLI_SOLUTION_PROPOSAL.md`.
 **Not published to npm yet — coming soon.** For now, install it globally from
 this repository.
 
-Requires Node 22 or newer. Experiment implementation also needs `git`,
-`opencode`, and `rhumb` on PATH.
+Requires Node 22 or newer, `git`, and Python 3.11+. Experiment implementation
+also needs `opencode` on PATH. The CLI installs and updates Rhumb itself from
+`https://github.com/satnam-sandhu/rhumb.git` under `~/.helix/rhumb`, checking
+GitHub `HEAD` each time it maps journeys (override the location/source with
+`HELIX_RHUMB_VENV` / `HELIX_RHUMB_REPO_URL`).
 
 ### Ask your agent
 
@@ -203,7 +206,7 @@ The CLI ships pointed at the deployed Helix, not at a laptop:
 | --- | --- | --- |
 | Engine API (every command) | `https://helix-engine.wekan.company` | `--api-url <url>`, then `HELIX_API_URL`, then a non-loopback `apiUrl` pinned in `~/.helix/grow.json` |
 | Cauldron ingest (the installed SDK) | `https://helix-cauldron-ingest.wekan.company` | `createClient({ key, host })`, then `CAULDRON_HOST` / `HELIX_CAULDRON_HOST` |
-| SDK dependency spec | `@helix/cauldron@0.1.0` | `HELIX_CAULDRON_SDK_SPEC=@helix/cauldron@<version>`, a tarball URL, or a `file:` path |
+| SDK dependency spec | `helix-cauldron@0.1.0` | `HELIX_CAULDRON_SDK_SPEC=helix-cauldron@<version>`, a tarball URL, or a `file:` path |
 
 `grow init` writes the project's `CAULDRON_HOST` into `.env.local` with the key,
 so a customer app follows whichever engine issued the key. The SDK default only
@@ -212,7 +215,7 @@ loopback ingest host (a stale `CAULDRON_INGEST_URL`) gets the hosted endpoint
 instead, and a repository instrumented against a local engine is re-keyed for
 the cloud engine rather than shipped a URL only a laptop can reach.
 
-`@helix/cauldron` is published to npm from
+`helix-cauldron` is published to npm from
 [helix-cauldron-sdk](https://github.com/satnam-sandhu/helix-cauldron-sdk), and
 the CLI pins a version. `HELIX_CAULDRON_SDK_SPEC` overrides the spec per run.
 

@@ -1,7 +1,111 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { readJourney, summarizeJourney } from "../dist/rhumb.js";
+import { ensureRhumb, readJourney, RHUMB_REPO_URL, summarizeJourney } from "../dist/rhumb.js";
+
+function fakeRhumbSpawn(state) {
+  return async (command, args) => {
+    state.calls.push([command, ...args]);
+    if (command === "git" && args[0] === "ls-remote") {
+      if (state.gitFails) return { code: 1, stderr: "offline" };
+      return { code: 0, stdout: `${state.remoteRev}\tHEAD\n` };
+    }
+    if (command === "python3" && args[0] === "-m" && args[1] === "venv") {
+      const dir = args[2];
+      fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "bin", "pip"), "#!/bin/sh\n", { mode: 0o755 });
+      return { code: 0, stdout: "" };
+    }
+    if (command.endsWith(path.join("bin", "pip")) && args[0] === "install") {
+      const venv = path.dirname(path.dirname(command));
+      fs.writeFileSync(path.join(venv, "bin", "rhumb"), "#!/bin/sh\n", { mode: 0o755 });
+      state.installs.push(args.at(-1));
+      return { code: 0, stdout: "" };
+    }
+    return { code: 0, stdout: "" };
+  };
+}
+
+function rhumbEnv(root, extra = {}) {
+  return {
+    HELIX_RHUMB_REPO_URL: RHUMB_REPO_URL,
+    HELIX_RHUMB_VENV: path.join(root, "cache"),
+    HELIX_RHUMB_BASE: path.join(root, "base"),
+    HELIX_RHUMB_TMP: path.join(root, "tmp"),
+    ...extra,
+  };
+}
+
+function seedRhumb(dir, rev) {
+  fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "bin", "rhumb"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, ".helix-rhumb-rev"), `${rev}\n`);
+}
+
+test("ensureRhumb installs from GitHub and updates when HEAD changes", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-rhumb-runtime-"));
+  const state = { remoteRev: "aaaaaaa", calls: [], installs: [], gitFails: false };
+  const env = rhumbEnv(root);
+  const run = fakeRhumbSpawn(state);
+
+  const first = await ensureRhumb({ env, run });
+  assert.equal(first, path.join(env.HELIX_RHUMB_VENV, "bin", "rhumb"));
+  assert.deepEqual(state.installs, [`git+${RHUMB_REPO_URL}@aaaaaaa`]);
+  assert.equal(fs.readFileSync(path.join(env.HELIX_RHUMB_VENV, ".helix-rhumb-rev"), "utf8"), "aaaaaaa\n");
+
+  const second = await ensureRhumb({ env, run });
+  assert.equal(second, first);
+  assert.equal(state.installs.length, 1, "same HEAD should not reinstall");
+  assert.equal(state.calls.filter((call) => call[0] === "git").length, 2, "every run checks GitHub");
+
+  state.remoteRev = "bbbbbbb";
+  const updated = await ensureRhumb({ env, run });
+  assert.equal(updated, first);
+  assert.deepEqual(state.installs, [
+    `git+${RHUMB_REPO_URL}@aaaaaaa`,
+    `git+${RHUMB_REPO_URL}@bbbbbbb`,
+  ]);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("ensureRhumb uses the baked image install when it matches GitHub HEAD", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-rhumb-baked-"));
+  const env = rhumbEnv(root);
+  seedRhumb(env.HELIX_RHUMB_BASE, "ccccccc");
+  const state = { remoteRev: "ccccccc", calls: [], installs: [], gitFails: false };
+
+  const command = await ensureRhumb({ env, run: fakeRhumbSpawn(state) });
+  assert.equal(command, path.join(env.HELIX_RHUMB_BASE, "bin", "rhumb"));
+  assert.deepEqual(state.installs, []);
+  assert.ok(state.calls.some((call) => call[0] === "git" && call[1] === "ls-remote"));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("ensureRhumb falls back to cached, baked, or PATH rhumb when offline", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-rhumb-offline-"));
+  const env = rhumbEnv(root);
+  const offline = { remoteRev: "ddddddd", calls: [], installs: [], gitFails: true };
+
+  seedRhumb(env.HELIX_RHUMB_VENV, "older");
+  assert.equal(
+    await ensureRhumb({ env, run: fakeRhumbSpawn(offline) }),
+    path.join(env.HELIX_RHUMB_VENV, "bin", "rhumb"),
+  );
+
+  fs.rmSync(env.HELIX_RHUMB_VENV, { recursive: true, force: true });
+  seedRhumb(env.HELIX_RHUMB_BASE, "older");
+  assert.equal(
+    await ensureRhumb({ env, run: fakeRhumbSpawn(offline) }),
+    path.join(env.HELIX_RHUMB_BASE, "bin", "rhumb"),
+  );
+
+  fs.rmSync(env.HELIX_RHUMB_BASE, { recursive: true, force: true });
+  assert.equal(await ensureRhumb({ env, run: fakeRhumbSpawn(offline) }), "rhumb");
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 test("an empty journey map is not treated as an app with no routes", () => {
   const text = summarizeJourney(JSON.stringify({ projects: [] }));

@@ -61,5 +61,5 @@ grow exp implement [id] takes one ready card. It maps the repository with Rhumb,
 grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redirect.
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.
 
-Commands talk to the cloud engine (https://helix-engine.wekan.company) and grow init points the Cauldron SDK at cloud ingest (https://helix-cauldron-ingest.wekan.company). For local development pass --api-url http://localhost:8000 or set HELIX_API_URL; a loopback host is never saved as the default. The installed SDK reads CAULDRON_HOST, and createClient({ key, host }) overrides it per call. HELIX_CAULDRON_SDK_SPEC overrides the pinned @helix/cauldron version.
+Commands talk to the cloud engine (https://helix-engine.wekan.company) and grow init points the Cauldron SDK at cloud ingest (https://helix-cauldron-ingest.wekan.company). For local development pass --api-url http://localhost:8000 or set HELIX_API_URL; a loopback host is never saved as the default. The installed SDK reads CAULDRON_HOST, and createClient({ key, host }) overrides it per call. HELIX_CAULDRON_SDK_SPEC overrides the pinned helix-cauldron version.
 `;

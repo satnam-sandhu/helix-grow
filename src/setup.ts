@@ -349,7 +349,10 @@ export async function prepareSetup(input: {
           policy: policyRef,
           route: routeMeta,
           ...(requirements
-            ? { requirementsHash: requirements.requirements_hash }
+            ? {
+                requiredConcepts: requiredConceptIds,
+                requirementsHash: requirements.requirements_hash,
+              }
             : {}),
         });
         const validation = validatePlan(candidate, {

@@ -56,6 +56,39 @@ test("finds tracking calls with line numbers and resolves constants", () => {
   assert.ok(!calls.some((call) => call.includes("blocked_out")));
 });
 
+test("finds wrapped onboarding events and page views", () => {
+  const root = temp();
+  write(
+    root,
+    "src/onboarding-analytics.ts",
+    [
+      "export const ONBOARDING_EVENTS = {",
+      "  FLOW_COMPLETED: 'activation_onboarding_flow_completed',",
+      "  CHAT_CREATE_DONE: 'activation_onboarding_chat_create_done',",
+      "} as const;",
+    ].join("\n"),
+  );
+  write(
+    root,
+    "src/onboarding.ts",
+    [
+      "trackOnboardingEvent(ONBOARDING_EVENTS.FLOW_COMPLETED, { turns: 3 });",
+      "trackOnboardingEvent(ONBOARDING_EVENTS.CHAT_CREATE_DONE, {});",
+      "trackPageView('creator_feedback');",
+    ].join("\n"),
+  );
+
+  const evidence = scanRepoEvidence(root);
+  const calls = evidence.existingCalls.map(
+    (call) => `${call.file}:${call.line}:${call.kind}:${call.name}`,
+  );
+  assert.deepEqual(calls, [
+    "src/onboarding.ts:1:trackOnboardingEvent:activation_onboarding_flow_completed",
+    "src/onboarding.ts:2:trackOnboardingEvent:activation_onboarding_chat_create_done",
+    "src/onboarding.ts:3:trackPageView:$pageview",
+  ]);
+});
+
 test("ignores tests, docs, .helix, declaration files, and node_modules", () => {
   const root = temp();
   write(root, "src/app.ts", "track('real_event');\n");

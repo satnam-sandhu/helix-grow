@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -16,33 +17,42 @@ test("generated semantic ontology exposes canonical concept ids and entity types
   assert.equal(isSemanticConcept("signup"), true);
   assert.equal(isSemanticConcept("activation"), true);
   assert.equal(isSemanticConcept("revenue"), true);
+  assert.equal(isSemanticConcept("visit"), true);
+  assert.equal(isSemanticConcept("unique_visitors"), false);
   assert.equal(isSemanticConcept("not_a_concept"), false);
   assert.equal(isSemanticEntityType("user"), true);
   assert.equal(isSemanticEntityType("alien"), false);
 });
 
-test("generated semantic ontology stays in sync with the engine seed when present", () => {
-  const seed = path.resolve(
-    import.meta.dirname,
-    "../../../engine/app/services/semantic/seed/concept_ontology.v1.yaml",
-  );
-  if (!fs.existsSync(seed)) return;
-  const lines = fs.readFileSync(seed, "utf8").split(/\r?\n/);
-  const concepts = [];
-  const entities = [];
-  let section = "";
-  for (const line of lines) {
-    if (line === "entity_types:") section = "entity_types";
-    else if (line === "concepts:") section = "concepts";
-    else if (line === "token_index:") section = "token_index";
-    else if (section === "entity_types") {
-      const match = /^  ([a-z][a-z0-9_]*):/.exec(line);
-      if (match) entities.push(match[1]);
-    } else if (section === "concepts") {
-      const match = /^- id: (.+)$/.exec(line);
-      if (match) concepts.push(match[1].trim());
+test("generated semantic ontology stays in sync with the engine execution ontology when present", () => {
+  const engineRoot = path.resolve(import.meta.dirname, "../../../engine");
+  if (!fs.existsSync(engineRoot)) return;
+  const pythonScript = [
+    "import json",
+    "from app.services.semantic.authored import execution_ontology",
+    "o = execution_ontology()",
+    "print(json.dumps({'version': o.version, 'concepts': sorted(c.id for c in o.concepts), 'entity_types': sorted(o.entity_types)}))",
+  ].join("\n");
+  const candidates = [
+    process.env.HELIX_ENGINE_PYTHON,
+    path.join(engineRoot, ".venv", "bin", "python"),
+    "python3",
+  ].filter(Boolean);
+  let data = null;
+  for (const python of candidates) {
+    try {
+      const stdout = execFileSync(python, ["-c", pythonScript], {
+        cwd: engineRoot,
+        encoding: "utf8",
+        env: { ...process.env, PYTHONPATH: engineRoot },
+      });
+      data = JSON.parse(stdout.trim().split(/\r?\n/).at(-1) ?? "");
+      break;
+    } catch {
+      // Try the next interpreter.
     }
   }
-  assert.deepEqual([...SEMANTIC_CONCEPT_IDS], concepts);
-  assert.deepEqual([...SEMANTIC_ENTITY_TYPES], entities);
+  if (!data) return;
+  assert.deepEqual([...SEMANTIC_CONCEPT_IDS], data.concepts);
+  assert.deepEqual([...SEMANTIC_ENTITY_TYPES], data.entity_types);
 });

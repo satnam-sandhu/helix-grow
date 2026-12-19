@@ -98,9 +98,6 @@ export function validatePlan(
         } else if (!isSemanticEntityType(raw.entityType.trim())) {
           errors.push(`${where}.entityType "${raw.entityType.trim()}" is not a canonical entity type.`);
         }
-        if (raw.concept === undefined) {
-          errors.push(`${where}.entityType requires ${where}.concept.`);
-        }
       }
       if (raw.evidence !== undefined && typeof raw.evidence !== "string") {
         errors.push(`${where}.evidence must be a string when present.`);

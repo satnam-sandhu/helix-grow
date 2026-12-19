@@ -65,10 +65,10 @@ const MAX_ROUTES = 200;
 const MAX_SURFACES = 200;
 const MAX_SURFACE_CANDIDATES = 1000;
 const MAX_HINT_CHARS = 200;
-const MAX_FORMAT_CHARS = 6000;
+const MAX_FORMAT_CHARS = 20000;
 
 const CALL_RE =
-  /(?<![A-Za-z0-9_$])((?:[A-Za-z_$][\w$]*\.)*(trackEvent|track|capture))\s*\(\s*(?:(["'`])([^"'`\r\n]+)\3|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))/g;
+  /(?<![A-Za-z0-9_$])((?:[A-Za-z_$][\w$]*\.)*(trackEvent|trackOnboardingEvent|trackPageView|track|capture))\s*\(\s*(?:(["'`])([^"'`\r\n]+)\3|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))/g;
 
 const SURFACE_PATTERNS: { kind: string; re: RegExp }[] = [
   { kind: "try", re: /\btry\s*\{/ },
@@ -142,9 +142,15 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
       const identifier = callMatch[5];
       let name = literal ? literal.trim() : "";
       if (!name && identifier) name = resolveConstant(identifier, constants) ?? "";
+      if (base === "trackPageView") name = "$pageview";
       if (!name) continue;
       const line = lineNumberAt(lineStarts, callMatch.index);
-      const kind = base === "trackEvent" ? "trackEvent" : base === "track" ? "track" : "capture";
+      const kind =
+        base === "trackEvent" || base === "trackOnboardingEvent" || base === "trackPageView"
+          ? base
+          : base === "track"
+            ? "track"
+            : "capture";
       const key = `${rel}:${line}:${kind}:${name}`;
       if (callSeen.has(key)) continue;
       if (calls.length >= MAX_CALLS) continue;
@@ -198,11 +204,18 @@ export function formatRepoEvidence(evidence: RepoEvidence): string {
   }
   if (evidence.existingCalls.length > 0) {
     lines.push("Existing tracking calls:");
-    for (const call of evidence.existingCalls.slice(0, 40)) {
+    const seen = new Set<string>();
+    const unique: RepoCall[] = [];
+    for (const call of evidence.existingCalls) {
+      if (seen.has(call.name)) continue;
+      seen.add(call.name);
+      unique.push(call);
+    }
+    for (const call of unique.slice(0, 260)) {
       lines.push(`- ${call.file}:${call.line} ${call.kind} ${call.name}`);
     }
-    if (evidence.existingCalls.length > 40) {
-      lines.push(`- ... ${evidence.existingCalls.length - 40} more calls`);
+    if (unique.length > 260) {
+      lines.push(`- ... ${unique.length - 260} more events`);
     }
   } else {
     lines.push("Existing tracking calls: none found");

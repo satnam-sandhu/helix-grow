@@ -352,9 +352,9 @@ test("unknown concepts, entity types, and conflicting step concepts are rejected
 
   const entityWithoutConcept = strongPlan();
   entityWithoutConcept.events[0].entityType = "visitor";
-  const badPair = validatePlan(entityWithoutConcept);
-  assert.equal(badPair.ok, false);
-  assert.ok(badPair.errors.some((error) => /entityType requires/.test(error)));
+  const validEntityOnly = validatePlan(entityWithoutConcept);
+  assert.equal(validEntityOnly.ok, true);
+  assert.deepEqual(validEntityOnly.errors, []);
 });
 
 test("semantic property concepts and identity maps reject unknown values and duplicates", () => {

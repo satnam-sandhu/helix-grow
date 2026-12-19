@@ -52,7 +52,7 @@ test("install brief names the pinned npm package by default", () => {
     journey: "",
     events,
   });
-  assert.match(brief, /depends on @helix\/cauldron at @helix\/cauldron@0\.1\.0/);
+  assert.match(brief, /depends on helix-cauldron at helix-cauldron@0\.1\.0/);
   assert.doesNotMatch(brief, /already on disk/);
 });
 
@@ -62,9 +62,9 @@ test("install brief names the published spec when one is pinned", () => {
     ingestUrl: "https://cauldron.test",
     journey: "",
     events,
-    sdkSpec: "@helix/cauldron@0.2.0",
+    sdkSpec: "helix-cauldron@0.2.0",
   });
-  assert.match(brief, /depends on @helix\/cauldron at @helix\/cauldron@0\.2\.0/);
+  assert.match(brief, /depends on helix-cauldron at helix-cauldron@0\.2\.0/);
   assert.doesNotMatch(brief, /already on disk/);
 });
 
@@ -104,7 +104,7 @@ test("coverage remediation brief names only the missing events and reuses the ex
     pass: 1,
     totalPasses: 2,
   });
-  assert.match(brief, /already instrumented with @helix\/cauldron/);
+  assert.match(brief, /already instrumented with helix-cauldron/);
   assert.match(brief, /remediation pass 1 of 2/);
   assert.match(brief, /Do not reinstall the SDK, create a second client/);
   assert.match(brief, /There are 1 missing approved event/);
@@ -152,7 +152,7 @@ test("migration install brief adds approved events that are not tracked yet", ()
         why: "Failure paired with upload_started.",
       },
     ],
-    sdkSpec: "@helix/cauldron@0.2.0",
+    sdkSpec: "helix-cauldron@0.2.0",
   });
   assert.match(brief, /Add one createClient\(\)\.track call for every approved event in this list that the repository does not track yet/);
   assert.match(brief, /upload_failed/);

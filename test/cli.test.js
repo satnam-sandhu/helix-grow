@@ -663,7 +663,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.doesNotMatch(envText, /hx_run/);
   assert.match(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), /\.env\.local/);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  assert.equal(pkg.dependencies["@helix/cauldron"], "@helix/cauldron@0.1.0");
+  assert.equal(pkg.dependencies["helix-cauldron"], "helix-cauldron@0.1.0");
   assert.equal(pkg.dependencies.next, "15.0.0");
   assert.equal(fs.existsSync(path.join(root, ".helix/cauldron")), false);
   assert.equal(spawned[0].command, "rhumb");
@@ -3044,9 +3044,9 @@ test("exp implement writes exposure and the metric call for a ready card", async
   );
   assert.equal(
     JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).dependencies[
-      "@helix/cauldron"
+      "helix-cauldron"
     ],
-    "@helix/cauldron@0.1.0",
+    "helix-cauldron@0.1.0",
   );
   const plan = JSON.parse(
     fs.readFileSync(path.join(root, ".helix", "grow-experiment-4-plan.json"), "utf8"),
@@ -3365,7 +3365,7 @@ test("exp implement reuses a working Cauldron key instead of minting another", a
   );
   fs.writeFileSync(
     path.join(root, "package.json"),
-    JSON.stringify({ name: "app", dependencies: { next: "15.0.0", "@helix/cauldron": "@helix/cauldron@0.1.0" } }),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0", "helix-cauldron": "helix-cauldron@0.1.0" } }),
   );
   fs.writeFileSync(
     path.join(root, ".env.local"),
@@ -3593,7 +3593,7 @@ test("init installs the pinned SDK spec", async () => {
   const code = await run(["init", "--install-dir", root, "--json"], {
     io: output.io,
     configFile: file,
-    env: { PATH: "/usr/bin", HELIX_CAULDRON_SDK_SPEC: "@helix/cauldron@0.2.0" },
+    env: { PATH: "/usr/bin", HELIX_CAULDRON_SDK_SPEC: "helix-cauldron@0.2.0" },
     fetchImpl: readyFetch(mePayload()),
     lookupBin: async () => "/usr/bin/opencode",
     spawnCommand,
@@ -3602,7 +3602,7 @@ test("init installs the pinned SDK spec", async () => {
 
   assert.equal(code, 0);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  assert.equal(pkg.dependencies["@helix/cauldron"], "@helix/cauldron@0.2.0");
+  assert.equal(pkg.dependencies["helix-cauldron"], "helix-cauldron@0.2.0");
   assert.equal(fs.existsSync(path.join(root, ".helix", "cauldron")), false);
   assert.ok(spawned.includes("npm"));
   assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /CAULDRON_KEY=hx_live_testkey/);
@@ -3622,7 +3622,7 @@ test("exp implement re-keys a repository that was instrumented against a local e
   );
   fs.writeFileSync(
     path.join(root, "package.json"),
-    JSON.stringify({ name: "app", dependencies: { next: "15.0.0", "@helix/cauldron": "@helix/cauldron@0.1.0" } }),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0", "helix-cauldron": "helix-cauldron@0.1.0" } }),
   );
   fs.writeFileSync(
     path.join(root, ".env.local"),

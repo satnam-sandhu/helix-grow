@@ -1297,7 +1297,7 @@ async function init(
     view.skip("install", "Already installed");
     view.skip("track", "Already added");
     view.skip("finish", "Already finished");
-    const text = `Instrumentation is already in place. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.`;
+    const text = `Instrumentation is already in place. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.`;
     emit(
       io,
       flags.json,
@@ -1436,8 +1436,8 @@ async function init(
   const text =
     code === 0
       ? plan.mode === "migrate"
-        ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.${ingestLine}`
-        : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is @helix/cauldron.${ingestLine}`
+        ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
+        : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
       : `OpenCode exited ${code}.`;
   if (flags.json || code === 0) {
     emit(
@@ -2733,9 +2733,17 @@ async function cloudInit(
             (name): name is string =>
               typeof name === "string" && name.trim().length > 0,
           );
-        const funnels = Array.isArray(raw.funnels)
-          ? (raw.funnels as InstrumentationPlan["funnels"])
-          : [];
+        const funnels = (Array.isArray(raw.funnels) ? raw.funnels : []).map(
+          (funnel) => {
+            if (!funnel || typeof funnel !== "object" || Array.isArray(funnel)) {
+              return funnel;
+            }
+            const row = funnel as Record<string, unknown>;
+            return typeof row.bucket === "string"
+              ? row
+              : { ...row, bucket: "activation" };
+          },
+        ) as InstrumentationPlan["funnels"];
         // The aha card needs funnels, so an events-only plan still plans.
         if (planned.length > 0 && funnels.length > 0) {
           if (raw.approved !== undefined && raw.approved !== true) {
@@ -2799,6 +2807,20 @@ async function cloudInit(
               ? rawMode
               : mode;
           const rawScope = raw.scope === "core" || raw.scope === "full" ? raw.scope : "full";
+          const providerIds = detection.providers
+            .map((provider) => provider.id || provider.name)
+            .filter((id) => typeof id === "string" && id.trim().length > 0);
+          const preloadedMigration =
+            raw.migration && typeof raw.migration === "object"
+              ? (raw.migration as InstrumentationPlan["migration"])
+              : planMode === "migrate"
+                ? {
+                    providers: providerIds.length > 0 ? providerIds : ["existing"],
+                    notes: [],
+                    gaps: [],
+                    eventMap: [],
+                  }
+                : undefined;
           const candidate: InstrumentationPlan = {
             mode: planMode,
             scope: rawScope,
@@ -2822,9 +2844,7 @@ async function cloudInit(
             answers,
             events,
             funnels,
-            ...(raw.migration && typeof raw.migration === "object"
-              ? { migration: raw.migration as InstrumentationPlan["migration"] }
-              : {}),
+            ...(preloadedMigration ? { migration: preloadedMigration } : {}),
             ...(Array.isArray(raw.propertyConcepts)
               ? {
                   propertyConcepts:
@@ -2978,7 +2998,12 @@ async function cloudInit(
         planVersion: 2,
         policy: policyRef,
         route: routeMeta,
-        ...(requirementsHash ? { requirementsHash } : {}),
+        ...(requirementsHash
+          ? {
+              requiredConcepts: requiredConceptIds,
+              requirementsHash,
+            }
+          : {}),
       });
       const validation = validatePlan(completed, {
         dir,

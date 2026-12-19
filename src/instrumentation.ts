@@ -217,7 +217,7 @@ const MAX_BYTES = 200_000;
 export function detectInstrumentation(dir: string): InstrumentationDetection {
   const deps = readDependencies(dir);
   const cauldron =
-    deps.has("@helix/cauldron") || fs.existsSync(path.join(dir, ".helix", "cauldron"));
+    deps.has("helix-cauldron") || fs.existsSync(path.join(dir, ".helix", "cauldron"));
   const files = sourceFiles(dir);
   const found: InstrumentationProvider[] = [];
 
