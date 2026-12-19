@@ -920,6 +920,44 @@ test("legacy approved plan hash remains valid after semantic fields are added", 
   assert.equal("identityMap" in approved, false);
 });
 
+test("completePlan drops malformed optional identity links instead of failing the plan", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_semantic",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "signs up" },
+    journey: { projects: [{ framework: "next", root: ".", ends: { "/signup": [["/", "/signup"]] } }] },
+    model: {
+      summary: "Semantic plan with a prose identity field.",
+      ahaEnds: ["/signup"],
+      events: [
+        { name: "opened_app", route: "/", why: "Start.", concept: "visit", entityType: "visitor" },
+        { name: "signed_up", route: "/signup", why: "Sign up.", concept: "signup", entityType: "user" },
+      ],
+      funnels: [
+        {
+          bucket: "activation",
+          label: "Open to signup",
+          steps: [
+            { event: "opened_app", label: "Open", role: "entry", concept: "visit" },
+            { event: "signed_up", label: "Sign up", role: "aha", concept: "signup" },
+          ],
+        },
+      ],
+      identityMap: [
+        {
+          entityType: "user",
+          sourceField: "NitroCloud user id (nitrocloud_user.id, passed to identifyUser as distinct id)",
+        },
+        { entityType: "user", sourceField: "person_id" },
+        { entityType: "user", sourceField: "person_id", notes: "duplicate" },
+        { entityType: "alien", sourceField: "alien_id" },
+      ],
+    },
+  });
+  assert.deepEqual(plan.identityMap, [{ entityType: "user", sourceField: "person_id" }]);
+});
+
 test("writePlan and readApprovedPlan preserve semantic maps and hash them", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-plan-semantic-"));
   const plan = completePlan({
@@ -984,6 +1022,7 @@ test("planBrief asks for canonical concepts, property concepts and identity maps
   assert.match(prompt, /Never invent a concept id/);
   assert.match(prompt, /propertyConcepts/);
   assert.match(prompt, /identityMap/);
+  assert.match(prompt, /not a description/);
   assert.match(prompt, /activation/);
   assert.match(prompt, /entityType/);
 });

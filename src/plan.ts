@@ -277,7 +277,7 @@ export function planBrief(input: PlanBriefInput): string {
     'Each event may include optional "outcome" (attempt, success, failure, or neutral), "action" (shared by all outcome events for one action), and "hints" ([{"file":"...","line":12,"surface":"..."}]) grounded in the deterministic repository evidence below. Do not invent files, lines, or surfaces.',
     `Attach an optional "concept" to each event and funnel step when it matches a canonical concept. Use only exact concept ids from this ontology list: ${SEMANTIC_CONCEPT_IDS.join(", ")}. Never invent a concept id.`,
     `Set optional "entityType" on events only when grounded in the repository, using only these canonical entity types: ${SEMANTIC_ENTITY_TYPES.join(", ")}.`,
-    'When the repository exposes important measured properties or identity fields, include optional "propertyConcepts" ([{"event":"...","property":"amount","concept":"revenue","unit":"USD"}]) and "identityMap" ([{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"..."}]). Omit any map not grounded in the repository.',
+    'When the repository exposes important measured properties or identity fields, include optional "propertyConcepts" ([{"event":"...","property":"amount","concept":"revenue","unit":"USD"}]) and "identityMap" ([{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"..."}]). Use a short field identifier (at most 64 characters, e.g. "person_id"), not a description, for sourceField and targetField. Omit any map not grounded in the repository.',
     "ahaEnds are the routes that deliver the aha moment's value events. The aha moment may be a loop of several value events; name every such route, not just one. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
     ...mode,
     ...outcomes,
@@ -1250,6 +1250,39 @@ function propertyConceptsFromModel(model: ModelPlan): PlanPropertyConcept[] {
   return out;
 }
 
+function cleanIdentityLink(raw: unknown): PlanIdentityLink | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  const entityType =
+    typeof row.entityType === "string"
+      ? row.entityType.trim()
+      : typeof row.entity_type === "string"
+        ? row.entity_type.trim()
+        : "";
+  const sourceField =
+    typeof row.sourceField === "string"
+      ? row.sourceField.trim()
+      : typeof row.source_field === "string"
+        ? row.source_field.trim()
+        : "";
+  if (!entityType || !isSemanticEntityType(entityType)) return null;
+  if (!sourceField || sourceField.length > 64) return null;
+  const targetField =
+    typeof row.targetField === "string"
+      ? row.targetField.trim()
+      : typeof row.target_field === "string"
+        ? row.target_field.trim()
+        : "";
+  if (targetField.length > 64) return null;
+  const notes = typeof row.notes === "string" ? row.notes.trim().slice(0, 500) : "";
+  return {
+    entityType,
+    sourceField,
+    ...(targetField ? { targetField } : {}),
+    ...(notes ? { notes } : {}),
+  };
+}
+
 function identityMapFromModel(model: ModelPlan): PlanIdentityLink[] {
   const raw = Array.isArray(model.identityMap)
     ? model.identityMap
@@ -1257,35 +1290,14 @@ function identityMapFromModel(model: ModelPlan): PlanIdentityLink[] {
       ? model.identity_map
       : [];
   const out: PlanIdentityLink[] = [];
+  const seen = new Set<string>();
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    const entityType =
-      typeof row.entityType === "string"
-        ? row.entityType.trim()
-        : typeof row.entity_type === "string"
-          ? row.entity_type.trim()
-          : "";
-    const sourceField =
-      typeof row.sourceField === "string"
-        ? row.sourceField.trim()
-        : typeof row.source_field === "string"
-          ? row.source_field.trim()
-          : "";
-    if (!entityType || !sourceField) continue;
-    const targetField =
-      typeof row.targetField === "string"
-        ? row.targetField.trim()
-        : typeof row.target_field === "string"
-          ? row.target_field.trim()
-          : "";
-    const notes = typeof row.notes === "string" ? row.notes.trim() : "";
-    out.push({
-      entityType,
-      sourceField,
-      ...(targetField ? { targetField } : {}),
-      ...(notes ? { notes } : {}),
-    });
+    const link = cleanIdentityLink(item);
+    if (!link) continue;
+    const key = `${link.entityType}\u0000${link.sourceField}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(link);
   }
   return out;
 }
@@ -1314,35 +1326,14 @@ function approvedPropertyConcepts(value: unknown): PlanPropertyConcept[] | undef
 function approvedIdentityMap(value: unknown): PlanIdentityLink[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: PlanIdentityLink[] = [];
+  const seen = new Set<string>();
   for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    const entityType =
-      typeof row.entityType === "string"
-        ? row.entityType.trim()
-        : typeof row.entity_type === "string"
-          ? row.entity_type.trim()
-          : "";
-    const sourceField =
-      typeof row.sourceField === "string"
-        ? row.sourceField.trim()
-        : typeof row.source_field === "string"
-          ? row.source_field.trim()
-          : "";
-    if (!entityType || !sourceField) continue;
-    const targetField =
-      typeof row.targetField === "string"
-        ? row.targetField.trim()
-        : typeof row.target_field === "string"
-          ? row.target_field.trim()
-          : "";
-    const notes = typeof row.notes === "string" ? row.notes.trim() : "";
-    out.push({
-      entityType,
-      sourceField,
-      ...(targetField ? { targetField } : {}),
-      ...(notes ? { notes } : {}),
-    });
+    const link = cleanIdentityLink(item);
+    if (!link) continue;
+    const key = `${link.entityType}\u0000${link.sourceField}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(link);
   }
   return out;
 }
