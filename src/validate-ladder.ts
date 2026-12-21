@@ -15,10 +15,45 @@ export type ValidationFailure = {
   output?: string;
 };
 
+export type ScriptRunRecord = {
+  script: string;
+  command: string;
+  args: string[];
+  exitCode: number | null;
+  durationMs: number;
+  ok: boolean;
+  skipped?: boolean;
+  stdout?: string;
+  stderr?: string;
+  error?: string;
+};
+
+export type ValidationCheckRecord = {
+  step: string;
+  ok: boolean;
+  durationMs?: number;
+  message?: string;
+  changedFiles?: string[];
+  missing?: string[];
+  covered?: string[];
+  script?: {
+    script: string;
+    command: string;
+    args: string[];
+    exitCode: number | null;
+    durationMs: number;
+    ok: boolean;
+    skipped?: boolean;
+    outputTail?: string;
+  };
+};
+
 export type ValidationResult = {
   ok: boolean;
   failures: ValidationFailure[];
   changedFiles: string[];
+  checks: ValidationCheckRecord[];
+  durationMs: number;
 };
 
 const SOURCE_EXTENSIONS = new Set([
@@ -222,6 +257,7 @@ export async function runValidationScripts(input: {
   env: NodeJS.ProcessEnv;
   spawnCommand: SpawnCommand;
   scripts: readonly string[];
+  onRun?: (run: ScriptRunRecord) => void;
 }): Promise<ValidationFailure[]> {
   const pkg = readPackageJson(input.dir);
   if (!pkg) return [];
@@ -230,35 +266,74 @@ export async function runValidationScripts(input: {
   const failures: ValidationFailure[] = [];
   const run = (command: PackageRunner, name: string) =>
     input.spawnCommand(command, runArgs(command, name), { cwd: input.dir, env: input.env });
+  const record = (entry: ScriptRunRecord): void => {
+    try {
+      input.onRun?.(entry);
+    } catch {
+      // Observability callbacks must not fail validation.
+    }
+  };
   for (const name of input.scripts) {
     const command = scripts[name];
-    if (typeof command !== "string" || command.trim().length === 0) continue;
+    if (typeof command !== "string" || command.trim().length === 0) {
+      record({
+        script: name,
+        command: runner,
+        args: runArgs(runner, name),
+        exitCode: null,
+        durationMs: 0,
+        ok: true,
+        skipped: true,
+      });
+      continue;
+    }
     let result;
+    let durationMs = 0;
+    const started = Date.now();
     try {
       result = await run(runner, name);
+      durationMs = Date.now() - started;
     } catch (err) {
+      durationMs = Date.now() - started;
       const detail = err instanceof Error ? err.message : String(err);
       const missingBinary = /ENOENT|not found|no such file/i.test(detail);
       if (missingBinary && runner !== "npm") {
         // A repo can carry bun.lock/packageManager metadata while CI or a
         // contributor only has npm installed; fall back to npm run rather than
         // failing validation because the preferred runner binary is absent.
+        const fallbackStarted = Date.now();
         try {
           result = await run("npm", name);
+          durationMs = Date.now() - fallbackStarted;
           runner = "npm";
         } catch (fallbackErr) {
+          durationMs = Date.now() - fallbackStarted;
           const fallbackDetail =
             fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-          failures.push({
-            step: name,
-            message: `${name} failed to start (${runner} ${runArgs(runner, name).join(" ")}): ${detail}; npm fallback failed: ${fallbackDetail}`,
+          const message = `${name} failed to start (${runner} ${runArgs(runner, name).join(" ")}): ${detail}; npm fallback failed: ${fallbackDetail}`;
+          failures.push({ step: name, message });
+          record({
+            script: name,
+            command: runner,
+            args: runArgs(runner, name),
+            exitCode: null,
+            durationMs,
+            ok: false,
+            error: message,
           });
           break;
         }
       } else {
-        failures.push({
-          step: name,
-          message: `${name} failed to start (${runner} ${runArgs(runner, name).join(" ")}): ${detail}`,
+        const message = `${name} failed to start (${runner} ${runArgs(runner, name).join(" ")}): ${detail}`;
+        failures.push({ step: name, message });
+        record({
+          script: name,
+          command: runner,
+          args: runArgs(runner, name),
+          exitCode: null,
+          durationMs,
+          ok: false,
+          error: message,
         });
         break;
       }
@@ -270,8 +345,28 @@ export async function runValidationScripts(input: {
         message: `${name} failed (${runner} ${args.join(" ")} exited ${result.code}).`,
         ...(outputTail(result) !== undefined ? { output: outputTail(result) } : {}),
       });
+      record({
+        script: name,
+        command: runner,
+        args,
+        exitCode: result.code,
+        durationMs,
+        ok: false,
+        ...(result.stdout !== undefined ? { stdout: result.stdout } : {}),
+        ...(result.stderr !== undefined ? { stderr: result.stderr } : {}),
+      });
       break;
     }
+    record({
+      script: name,
+      command: runner,
+      args: runArgs(runner, name),
+      exitCode: result?.code ?? 0,
+      durationMs,
+      ok: true,
+      ...(result?.stdout !== undefined ? { stdout: result.stdout } : {}),
+      ...(result?.stderr !== undefined ? { stderr: result.stderr } : {}),
+    });
   }
   return failures;
 }
@@ -292,52 +387,106 @@ export async function validateBatch(input: {
   skipChangedFileCheck?: boolean;
   /** Package scripts to run after coverage passes. Empty skips script execution. */
   scripts?: readonly string[];
+  onScriptRun?: (run: ScriptRunRecord) => void;
 }): Promise<ValidationResult> {
+  const startedAt = Date.now();
+  const checks: ValidationCheckRecord[] = [];
   const after = snapshotSourceFiles(input.dir);
   const changedFiles = changedSourceFiles(input.before, after);
+  const finish = (
+    ok: boolean,
+    failures: ValidationFailure[],
+  ): ValidationResult => ({
+    ok,
+    failures,
+    changedFiles,
+    checks,
+    durationMs: Date.now() - startedAt,
+  });
   if (!input.skipChangedFileCheck && !input.alreadyCovered && changedFiles.length === 0) {
-    return {
-      ok: false,
-      failures: [
-        {
-          step: "no_source_changes",
-          message:
-            "OpenCode made no source changes and the batch events were not already covered.",
-        },
-      ],
-      changedFiles,
-    };
+    const message =
+      "OpenCode made no source changes and the batch events were not already covered.";
+    checks.push({ step: "source_changes", ok: false, message, changedFiles });
+    return finish(false, [{ step: "no_source_changes", message }]);
   }
+  checks.push({
+    step: "source_changes",
+    ok: true,
+    changedFiles,
+    ...(input.alreadyCovered && changedFiles.length === 0 ? { message: "already covered" } : {}),
+  });
   const syntax = checkSyntax(input.dir, changedFiles);
   if (syntax.length > 0) {
-    return { ok: false, failures: syntax, changedFiles };
-  }
-  const missing = missingPlanEvents(input.dir, input.events);
-  if (missing.length > 0) {
-    return {
+    checks.push({
+      step: "syntax",
       ok: false,
-      failures: [
-        {
-          step: "coverage",
-          message: `Missing tracking calls for approved events: ${missing.join(", ")}.`,
-        },
-      ],
+      message: syntax.map((failure) => failure.message).join("; "),
       changedFiles,
-    };
+    });
+    return finish(false, syntax);
   }
+  checks.push({ step: "syntax", ok: true, changedFiles });
+  const missing = missingPlanEvents(input.dir, input.events);
+  const wanted = [...new Set(input.events.map((event) => String(event?.name ?? "").trim()).filter(Boolean))];
+  const missingSet = new Set(missing);
+  const covered = wanted.filter((name) => !missingSet.has(name));
+  if (missing.length > 0) {
+    checks.push({
+      step: "coverage",
+      ok: false,
+      message: `Missing tracking calls for approved events: ${missing.join(", ")}.`,
+      missing,
+      covered,
+    });
+    return finish(false, [
+      {
+        step: "coverage",
+        message: `Missing tracking calls for approved events: ${missing.join(", ")}.`,
+      },
+    ]);
+  }
+  checks.push({ step: "coverage", ok: true, missing: [], covered });
   const configuredScripts = input.scripts ?? DEFAULT_BATCH_SCRIPTS;
   if (configuredScripts.length > 0) {
+    const scriptRuns: ScriptRunRecord[] = [];
     const scripts = await runValidationScripts({
       dir: input.dir,
       env: input.env,
       spawnCommand: input.spawnCommand,
       scripts: configuredScripts,
+      onRun: (run) => {
+        scriptRuns.push(run);
+        try {
+          input.onScriptRun?.(run);
+        } catch {
+          // Observability callbacks must not fail validation.
+        }
+      },
     });
+    for (const run of scriptRuns) {
+      const tail = outputTail({ stdout: run.stdout, stderr: run.stderr });
+      checks.push({
+        step: run.skipped ? "script" : run.script,
+        ok: run.ok,
+        ...(run.skipped ? { message: `${run.script} script not configured` } : {}),
+        ...(run.error ? { message: run.error } : {}),
+        script: {
+          script: run.script,
+          command: run.command,
+          args: run.args,
+          exitCode: run.exitCode,
+          durationMs: run.durationMs,
+          ok: run.ok,
+          ...(run.skipped ? { skipped: true } : {}),
+          ...(tail !== undefined ? { outputTail: tail } : {}),
+        },
+      });
+    }
     if (scripts.length > 0) {
-      return { ok: false, failures: scripts, changedFiles };
+      return finish(false, scripts);
     }
   }
-  return { ok: true, failures: [], changedFiles };
+  return finish(true, []);
 }
 
 /**
@@ -351,6 +500,7 @@ export async function validateFinalScripts(input: {
   includeBatchScripts?: boolean;
   /** Explicit script order. Overrides includeBatchScripts when present. */
   scripts?: readonly string[];
+  onScriptRun?: (run: ScriptRunRecord) => void;
 }): Promise<ValidationFailure[]> {
   const scripts =
     input.scripts ??
@@ -362,5 +512,6 @@ export async function validateFinalScripts(input: {
     env: input.env,
     spawnCommand: input.spawnCommand,
     scripts,
+    ...(input.onScriptRun ? { onRun: input.onScriptRun } : {}),
   });
 }

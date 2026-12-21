@@ -214,6 +214,38 @@ test("validateBatch can skip repo scripts so intermediate batches stay cheap", a
   assert.deepEqual(calls, []);
 });
 
+test("validateBatch returns structured checks and reports script runs", async () => {
+  const root = tempRepo({
+    name: "app",
+    scripts: { typecheck: "tsc --noEmit", lint: "eslint ." },
+  });
+  writeSource(root, "trackEvent('opened_app', {});\n");
+  const before = snapshotSourceFiles(root);
+  const scriptRuns = [];
+  const result = await validateBatch({
+    dir: root,
+    env: {},
+    spawnCommand: async () => ({ code: 0, stdout: "ok", stderr: "" }),
+    events: [{ name: "opened_app" }],
+    before,
+    alreadyCovered: true,
+    scripts: ["typecheck", "lint"],
+    onScriptRun: (run) => scriptRuns.push(run),
+  });
+  assert.equal(result.ok, true);
+  assert.ok(result.durationMs >= 0);
+  assert.deepEqual(
+    result.checks.map((check) => check.step),
+    ["source_changes", "syntax", "coverage", "typecheck", "lint"],
+  );
+  assert.deepEqual(result.checks[2].covered, ["opened_app"]);
+  assert.equal(result.checks[3].script.exitCode, 0);
+  assert.equal(result.checks[3].script.command, "npm");
+  assert.equal(scriptRuns.length, 2);
+  assert.equal(scriptRuns[0].script, "typecheck");
+  assert.equal(scriptRuns[0].stdout, "ok");
+});
+
 test("validateFinalScripts runs build then test and short-circuits on failure", async () => {
   const root = tempRepo({
     name: "app",

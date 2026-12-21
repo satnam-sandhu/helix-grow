@@ -1667,6 +1667,140 @@ test("init resume seeds coverage from source when the checkpoint lags", async ()
   );
 });
 
+test("init writes a structured run trace with prompts, agent logs, validation checks and redaction", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-trace-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", scripts: { lint: "eslint ." } }),
+  );
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {
+      PATH: "/usr/bin",
+      GROW_TRACK_BATCH_SIZE: "1",
+      HELIX_OWN_SECRET_TOKEN: "env-secret-token-value",
+    },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        return { code: 0, stdout: "plan log hx_run_testtoken env-secret-token-value\n", stderr: "" };
+      }
+      if (command === "opencode") {
+        return { code: 0, stdout: "track stdout line\n", stderr: "track stderr line\n" };
+      }
+      return { code: 0, stdout: "npm ok\n", stderr: "" };
+    },
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  const body = JSON.parse(io.out.join(""));
+  assert.ok(body.trace);
+  assert.equal(body.trace.runId.startsWith("grow-"), true);
+  assert.ok(body.trace.directory.startsWith(path.join(root, ".helix", "grow-runs")));
+  assert.ok(fs.existsSync(body.trace.eventsFile));
+  const events = fs
+    .readFileSync(body.trace.eventsFile, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const names = new Set(events.map((event) => event.event));
+  for (const expected of [
+    "run_started",
+    "steps_planned",
+    "step_started",
+    "step_done",
+    "gateway_token_minted",
+    "agent_started",
+    "agent_finished",
+    "track_started",
+    "batch_started",
+    "validation_completed",
+    "batch_verified",
+    "track_completed",
+    "init_complete",
+    "run_finished",
+  ]) {
+    assert.equal(names.has(expected), true, `missing trace event ${expected}`);
+  }
+  const trackAgent = events.find(
+    (event) => event.event === "agent_started" && event.stage === "track",
+  );
+  assert.ok(trackAgent);
+  assert.ok(trackAgent.promptPath);
+  const prompt = fs.readFileSync(trackAgent.promptPath, "utf8");
+  assert.match(prompt, /opened_app|saw_answer/);
+  const trackFinished = events.find(
+    (event) => event.event === "agent_finished" && event.stage === "track",
+  );
+  assert.ok(trackFinished);
+  assert.equal(trackFinished.exitCode, 0);
+  assert.ok(trackFinished.stdoutPath);
+  assert.ok(trackFinished.stderrPath);
+  assert.match(fs.readFileSync(trackFinished.stdoutPath, "utf8"), /track stdout line/);
+  const batchValidation = events.find(
+    (event) => event.event === "validation_completed" && event.scope === "batch",
+  );
+  assert.ok(batchValidation);
+  assert.equal(batchValidation.ok, true);
+  assert.equal(
+    batchValidation.checks.some((check) => check.step === "coverage" && check.ok),
+    true,
+  );
+  const finalValidation = events.find(
+    (event) => event.event === "validation_completed" && event.scope === "final",
+  );
+  assert.ok(finalValidation);
+  assert.equal(
+    finalValidation.checks.some(
+      (check) => check.script?.script === "lint" && check.ok === true,
+    ),
+    true,
+  );
+  const lintScript = events.find(
+    (event) => event.event === "validation_script" && event.script === "lint",
+  );
+  assert.ok(lintScript);
+  assert.ok(lintScript.logPath);
+  assert.ok(fs.existsSync(lintScript.logPath));
+  const manifest = JSON.parse(fs.readFileSync(body.trace.manifestFile, "utf8"));
+  assert.equal(manifest.planHash, body.planHash);
+  assert.equal(manifest.model, "anthropic/claude-sonnet-4-6");
+  assert.equal(manifest.outcome, "completed");
+  assert.ok(manifest.finishedAt);
+
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else files.push(full);
+    }
+  };
+  walk(body.trace.directory);
+  assert.ok(files.length >= 6);
+  for (const traceFile of files) {
+    const text = fs.readFileSync(traceFile, "utf8");
+    assert.equal(text.includes("hx_run_testtoken"), false, `token leaked in ${traceFile}`);
+    assert.equal(text.includes("env-secret-token-value"), false, `env secret leaked in ${traceFile}`);
+  }
+});
+
 test("init refreshes the bearer token on 401 and retries the saved journey", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-refresh-"));
   const file = path.join(root, "grow.json");

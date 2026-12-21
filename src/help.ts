@@ -1,4 +1,21 @@
-export const VERSION = "0.1.1";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+function packageVersion(): string {
+  try {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../package.json");
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fall back to the last known package version when package.json is absent.
+  }
+  return "0.1.5";
+}
+
+export const VERSION = packageVersion();
 
 export const HELP = `grow — Helix Grow CLI
 
@@ -72,4 +89,10 @@ Track limits and validation (environment overrides; policy overlays under gates.
   GROW_TRACK_MAX_MS                 Wall-clock budget in milliseconds (default 2700000 = 45 min)
   GROW_TRACK_BATCH_SCRIPTS          Comma-separated package scripts after each batch (default none)
   GROW_TRACK_FINAL_SCRIPTS          Comma-separated final scripts (default typecheck,lint,build,test)
+
+Run trace (debugging):
+  init, sync, verify-events, and experiment runs write an append-only trace under
+  .helix/grow-runs/<run-id>/: manifest.json, events.jsonl, prompts/, agent stdout/stderr,
+  validation check records and script logs. --json includes a trace summary.
+  GROW_TRACE=0 disables tracing; GROW_TRACE_DIR overrides the trace base directory.
 `;

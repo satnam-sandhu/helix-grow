@@ -39,6 +39,7 @@ import { scanRepoEvidence, type RepoEvidence } from "./repo-scan.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import { findProject, type ProjectMatch, type WhoAmI } from "./session.js";
 import { LoggedError, beginRun, toolLog, type RunReporter } from "./tui.js";
+import type { RunTrace } from "./trace.js";
 
 export type Prepared = {
   dir: string;
@@ -67,6 +68,7 @@ export async function prepareSetup(input: {
   spawnCommand?: SpawnCommand;
   requireOpenCode: boolean;
   reporter?: RunReporter;
+  trace?: RunTrace;
 }): Promise<Prepared | { exitCode: number }> {
   const quiet = input.flags.json;
   const hintedDir = installRoot(input.flags.installDir, input.cwd);
@@ -192,6 +194,7 @@ export async function prepareSetup(input: {
       projectId: selected.project.id,
       plan: saved,
       reporter: input.reporter,
+      trace: input.trace,
     });
     return { dir, config, client, ...resumed };
   }
@@ -204,6 +207,7 @@ export async function prepareSetup(input: {
       projectId: selected.project.id,
       plan: saved,
       reporter: input.reporter,
+      trace: input.trace,
     });
     return { dir, config, client, ...resumed };
   }
@@ -252,6 +256,7 @@ export async function prepareSetup(input: {
     verbose: input.flags.verbose,
     tty: input.io.tty,
     reporter: input.reporter,
+    trace: input.trace,
   });
   view.done("check", detectionLabel(instrumentation));
 
@@ -326,6 +331,7 @@ export async function prepareSetup(input: {
     let prompt = planBrief(briefInput);
     let revisionCount = 0;
     while (true) {
+      const attempt = revisionCount + 1;
       const model = await draftPlan({
         client,
         projectId: selected.project.id,
@@ -333,6 +339,8 @@ export async function prepareSetup(input: {
         env: input.env,
         spawnCommand: input.spawnCommand,
         prompt,
+        attempt,
+        trace: input.trace,
         redact: (token) => view.redact(token),
       });
       let candidate: InstrumentationPlan | null = null;
@@ -377,6 +385,13 @@ export async function prepareSetup(input: {
         const failsGate = strictCritic && criticEnabled && !critic.passed;
         if (!failsGate) {
           plan = candidate;
+          input.trace?.event("plan_accepted", {
+            attempt,
+            mode: candidate.mode,
+            events: candidate.events.length,
+            funnels: candidate.funnels.length,
+            critic,
+          });
           break;
         }
         errors =
@@ -384,6 +399,11 @@ export async function prepareSetup(input: {
             ? critic.findings.map((finding) => `Critic: ${finding}`)
             : [`Critic score ${critic.score} is below ${minScore}.`];
       }
+      input.trace?.event("plan_attempt_failed", {
+        attempt,
+        errors,
+        candidateEvents: candidate?.events.length ?? null,
+      });
       if (revisionCount >= maxRevisions) {
         if (candidate && errors.some((error) => error.startsWith("Critic:"))) {
           const findings = candidate.critic?.findings ?? errors;
@@ -415,6 +435,22 @@ export async function prepareSetup(input: {
 
   if (!quiet) input.io.stdout(`${renderPlan(plan)}\n\n`);
   writePlan(dir, plan);
+  input.trace?.event("plan_written", {
+    planHash: plan.planHash ?? null,
+    mode: plan.mode,
+    events: plan.events.length,
+    funnels: plan.funnels.length,
+    policy: plan.policy ?? null,
+    route: plan.route?.playbook ?? null,
+    critic: plan.critic ?? null,
+  });
+  input.trace?.updateManifest({
+    projectId: selected.project.id,
+    mode: plan.mode,
+    planHash: plan.planHash ?? null,
+    plannedEvents: plan.events.length,
+    funnels: plan.funnels.length,
+  });
   const completed: InstrumentStep[] = ["plan"];
   const trackedEvents: string[] = [];
   const validatedEvents: string[] = [];
@@ -470,6 +506,7 @@ async function resumePlan(input: {
   projectId: string;
   plan: InstrumentationPlan;
   reporter?: RunReporter;
+  trace?: RunTrace;
 }): Promise<{
   plan: InstrumentationPlan;
   journey: JourneyRead | null;
@@ -514,9 +551,20 @@ async function resumePlan(input: {
     json: input.quiet,
     tty: input.io.tty,
     reporter: input.reporter,
+    trace: input.trace,
   });
   view.skip("map", "Already approved");
   view.skip("draft", "Already approved");
+  input.trace?.event("plan_resumed", {
+    projectId: input.projectId,
+    planHash: input.plan.planHash ?? null,
+    mode: input.plan.mode,
+    events: input.plan.events.length,
+    trackedEvents: trackedEvents.length,
+    validatedEvents: validatedEvents.length,
+    completed,
+    opencodeSessionId,
+  });
   return {
     plan: input.plan,
     journey,
@@ -550,6 +598,8 @@ async function draftPlan(input: {
   env: NodeJS.ProcessEnv;
   spawnCommand?: SpawnCommand;
   prompt: string;
+  attempt?: number;
+  trace?: RunTrace;
   redact: (token: string) => void;
 }): Promise<ModelPlan> {
   const gateway = asRecord(
@@ -559,6 +609,13 @@ async function draftPlan(input: {
   const runId = requiredField(gateway, "run_id");
   const launch = readOpenCodeLaunch(gateway);
   input.redact(token);
+  input.trace?.event("gateway_token_minted", {
+    purpose: "init",
+    phase: "plan",
+    attempt: input.attempt ?? 1,
+    gatewayRunId: runId,
+    model: launch.model,
+  });
   let result;
   try {
     result = await launchOpenCode({
@@ -572,6 +629,13 @@ async function draftPlan(input: {
       stage: "plan",
       planFile: PLAN_FILE,
       prompt: input.prompt,
+      trace: input.trace,
+      traceLabel: `plan-attempt-${input.attempt ?? 1}`,
+      traceContext: {
+        phase: "plan",
+        attempt: input.attempt ?? 1,
+        gatewayRunId: runId,
+      },
       spawnCommand: input.spawnCommand,
     });
   } finally {

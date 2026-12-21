@@ -1,4 +1,5 @@
 import type { IO } from "./output.js";
+import type { RunTrace } from "./trace.js";
 
 /**
  * Terminal standard for multi-step Grow commands.
@@ -91,14 +92,21 @@ export function beginRun(
     verbose?: boolean;
     tty?: boolean;
     reporter?: RunReporter;
+    trace?: RunTrace;
   },
 ): GrowRun {
   const quiet = options.json === true;
   const tty = !quiet && (options.tty ?? io.tty ?? false);
   const verbose = options.verbose === true;
+  const trace = options.trace;
   const secrets: string[] = [];
+  const stepStarted = new Map<string, number>();
   const steps: Step[] = options.steps.map((step) => ({ ...step, state: "pending" }));
   options.reporter?.plan?.(options.steps.map((step) => ({ ...step })));
+  trace?.event("steps_planned", {
+    title: options.title,
+    steps: options.steps,
+  });
   let painted = 0;
   let opened = false;
 
@@ -174,7 +182,10 @@ export function beginRun(
     redact(...values: string[]) {
       for (const value of values) {
         const secret = value.trim();
-        if (secret.length >= 8) secrets.push(secret);
+        if (secret.length >= 8) {
+          secrets.push(secret);
+          trace?.redact(secret);
+        }
       }
     },
     start(id: string, detail?: string) {
@@ -182,32 +193,75 @@ export function beginRun(
       step.state = "active";
       step.detail = detail;
       step.extra = undefined;
+      stepStarted.set(id, Date.now());
       paintLines(id);
       options.reporter?.start?.(id, step.label);
+      trace?.event("step_started", {
+        step: id,
+        label: step.label,
+        ...(detail ? { detail } : {}),
+      });
     },
     done(id: string, detail?: string, log?: string) {
       const step = find(id);
+      const startedAt = stepStarted.get(id);
+      const durationMs = startedAt === undefined ? undefined : Date.now() - startedAt;
+      stepStarted.delete(id);
+      const logArtifact =
+        log && log.trim().length > 0
+          ? trace?.artifact(`steps/${id}-log.txt`, log)
+          : null;
       step.state = "done";
       step.detail = detail;
       step.extra = verbose ? tail(log, VERBOSE_TAIL) : undefined;
       paintLines(id);
       options.reporter?.done?.(id, detail);
+      trace?.event("step_done", {
+        step: id,
+        label: step.label,
+        ...(detail ? { detail } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(logArtifact ? { logPath: logArtifact.file } : {}),
+      });
     },
     skip(id: string, detail?: string) {
       const step = find(id);
+      const startedAt = stepStarted.get(id);
+      const durationMs = startedAt === undefined ? undefined : Date.now() - startedAt;
+      stepStarted.delete(id);
       step.state = "skipped";
       step.detail = detail;
       step.extra = undefined;
       paintLines(id);
       options.reporter?.skip?.(id, detail);
+      trace?.event("step_skipped", {
+        step: id,
+        label: step.label,
+        ...(detail ? { detail } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      });
     },
     fail(id: string, detail: string, log?: string) {
       const step = find(id);
+      const startedAt = stepStarted.get(id);
+      const durationMs = startedAt === undefined ? undefined : Date.now() - startedAt;
+      stepStarted.delete(id);
+      const logArtifact =
+        log && log.trim().length > 0
+          ? trace?.artifact(`steps/${id}-failure.log`, log)
+          : null;
       step.state = "failed";
       step.detail = detail;
       step.extra = tail(log, verbose ? VERBOSE_TAIL : FAILURE_TAIL);
       paintLines(id);
       options.reporter?.fail?.(id, detail);
+      trace?.event("step_failed", {
+        step: id,
+        label: step.label,
+        message: detail,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(logArtifact ? { logPath: logArtifact.file } : {}),
+      });
     },
   };
 }

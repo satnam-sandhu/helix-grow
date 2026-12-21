@@ -144,6 +144,26 @@ the repository for existing analytics or experiment instrumentation.
 - `grow sync` re-pushes the saved journey map and funnels without running
   OpenCode.
 
+### Run traces and debugging
+
+Each `grow init`, `grow sync`, `grow verify-events`, and experiment run writes an
+append-only trace under `.helix/grow-runs/<run-id>/`:
+
+- `manifest.json` — command, CLI version, model, plan hash, project, outcome, timings
+- `events.jsonl` — timestamped structured events: steps, gateway tokens, batches,
+  OpenCode starts/exits, deterministic validation checks, coverage/checkpoint saves,
+  and final status
+- `prompts/` — exact prompts sent to OpenCode (plan attempts and track batches)
+- `agent/` — raw OpenCode stdout/stderr per attempt
+- `validation/` — changed files, coverage/missing events, check records, script
+  command/exit/duration/output logs, and final validation results
+
+Secrets are redacted before writing; artifacts are created with mode `0600`.
+`--json` responses include `trace: { runId, directory, eventsFile, manifestFile }`.
+Set `GROW_TRACE=0` to disable tracing or `GROW_TRACE_DIR` to use another base
+directory. OpenCode sessions are also persisted in the checkpoint, so the
+OpenCode transcript can be inspected by session id for deeper tool-call detail.
+
 ### Implementation speed and validation
 
 - Approved events are batched by action family into batches of **25** by default

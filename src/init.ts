@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./plan.js";
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
+import type { RunTrace } from "./trace.js";
 
 export const SDK_PACKAGE = "helix-cauldron";
 export const SDK_VERSION = "0.1.0";
@@ -507,9 +508,40 @@ export async function launchOpenCode(input: {
   planFile?: string;
   /** Continue one OpenCode session across batches (creates it if absent). */
   sessionId?: string;
+  /** Structured run trace for prompts, artifacts, and timings. */
+  trace?: RunTrace;
+  traceLabel?: string;
+  traceContext?: Record<string, unknown>;
   spawnCommand?: SpawnCommand;
 }): Promise<SpawnResult> {
   const run = input.spawnCommand ?? defaultSpawn;
+  const trace = input.trace;
+  const label = (input.traceLabel ?? input.stage ?? "opencode")
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/-+/g, "-");
+  trace?.redact(input.token);
+  const promptArtifact = trace?.artifact(`prompts/${label}.txt`, input.prompt);
+  const startedAt = Date.now();
+  trace?.event("agent_started", {
+    agent: "opencode",
+    label,
+    stage: input.stage ?? "plan",
+    model: input.model,
+    sessionId: input.sessionId ?? null,
+    command: "opencode",
+    args: [
+      "run",
+      "--standalone",
+      "--auto",
+      "--model",
+      input.model,
+      ...(input.sessionId ? ["--session", input.sessionId] : []),
+      "<prompt>",
+    ],
+    promptBytes: Buffer.byteLength(input.prompt),
+    ...(promptArtifact ? { promptPath: promptArtifact.file } : {}),
+    ...(input.traceContext ?? {}),
+  });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-grow-"));
   const configFile = path.join(dir, "opencode.json");
   const configDir = path.join(dir, "config");
@@ -539,13 +571,54 @@ export async function launchOpenCode(input: {
   if (input.sessionId) args.push("--session", input.sessionId);
   args.push(input.prompt);
   try {
-    return await run("opencode", args, {
+    const result = await run("opencode", args, {
       cwd: input.cwd,
       env,
     });
+    const stdoutArtifact = trace?.artifact(`agent/${label}.stdout.log`, result.stdout ?? "");
+    const stderrArtifact = trace?.artifact(`agent/${label}.stderr.log`, result.stderr ?? "");
+    const durationMs = Date.now() - startedAt;
+    const outputTail = toolResultTail(result);
+    trace?.event("agent_finished", {
+      agent: "opencode",
+      label,
+      stage: input.stage ?? "plan",
+      model: input.model,
+      sessionId: input.sessionId ?? null,
+      exitCode: result.code,
+      durationMs,
+      stdoutBytes: Buffer.byteLength(result.stdout ?? ""),
+      stderrBytes: Buffer.byteLength(result.stderr ?? ""),
+      ...(stdoutArtifact ? { stdoutPath: stdoutArtifact.file } : {}),
+      ...(stderrArtifact ? { stderrPath: stderrArtifact.file } : {}),
+      ...(outputTail ? { outputTail } : {}),
+      ...(input.traceContext ?? {}),
+    });
+    return result;
+  } catch (err) {
+    trace?.event("agent_crashed", {
+      agent: "opencode",
+      label,
+      stage: input.stage ?? "plan",
+      model: input.model,
+      sessionId: input.sessionId ?? null,
+      durationMs: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : String(err),
+      ...(input.traceContext ?? {}),
+    });
+    throw err;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function toolResultTail(result: SpawnResult): string | undefined {
+  const text = [result.stderr, result.stdout]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n")
+    .trim();
+  if (!text) return undefined;
+  return text.length > 1200 ? text.slice(-1200) : text;
 }
 
 function objectField(value: unknown): Record<string, unknown> {

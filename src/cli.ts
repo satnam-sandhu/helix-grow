@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { parseArgs, type GlobalFlags } from "./args.js";
+import { parseArgs, type GlobalFlags, type Parsed } from "./args.js";
 import { browserLogin } from "./browser-login.js";
 import { ApiError, createClient } from "./client.js";
 import {
@@ -68,6 +68,7 @@ import {
   snapshotSourceFiles,
   validateBatch,
   validateFinalScripts,
+  type ScriptRunRecord,
   type ValidationFailure,
 } from "./validate-ladder.js";
 import { prepareSetup } from "./setup.js";
@@ -100,6 +101,7 @@ import { phaseNotice } from "./phase.js";
 import { readJourney } from "./rhumb.js";
 import { beginRun, errorLog, LoggedError, toolLog, type GrowRun, type RunReporter } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
+import { createRunTrace, type RunTrace, type TraceSummary } from "./trace.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -113,7 +115,65 @@ export type RunOptions = {
   spawnCommand?: SpawnCommand;
   prompt?: (question: string) => Promise<string>;
   reporter?: RunReporter;
+  trace?: RunTrace;
 };
+
+function traceableCommand(parsed: Parsed): string | null {
+  switch (parsed.kind) {
+    case "init":
+      return parsed.flags.cloud ? "init --cloud" : "init";
+    case "sync":
+      return "sync";
+    case "verify-events":
+      return "verify-events";
+    case "exp-implement":
+      return "exp implement";
+    case "exp-cloud":
+      return "exp cloud";
+    case "exp-fix":
+      return "exp fix";
+    default:
+      return null;
+  }
+}
+
+function traceSummary(trace: RunTrace | undefined): TraceSummary | null {
+  return trace ? trace.summary() : null;
+}
+
+function logScriptRun(trace: RunTrace | undefined, run: ScriptRunRecord, label: string): void {
+  if (!trace) return;
+  const safeScript = run.script.replace(/[^A-Za-z0-9._-]/g, "_");
+  const lines = [
+    `command: ${run.command} ${run.args.join(" ")}`,
+    `exitCode: ${run.exitCode ?? "not-run"}`,
+    `durationMs: ${run.durationMs}`,
+    `ok: ${run.ok}`,
+    `skipped: ${run.skipped ? "true" : "false"}`,
+    ...(run.error ? [`error: ${run.error}`] : []),
+    ...(run.stdout ? ["--- stdout ---", run.stdout] : []),
+    ...(run.stderr ? ["--- stderr ---", run.stderr] : []),
+  ];
+  const artifact = trace.artifact(
+    `validation/${label}-${safeScript}.log`,
+    `${lines.join("\n")}\n`,
+  );
+  trace.event("validation_script", {
+    scope: label.startsWith("final") ? "final" : "batch",
+    label,
+    script: run.script,
+    command: run.command,
+    args: run.args,
+    exitCode: run.exitCode,
+    durationMs: run.durationMs,
+    ok: run.ok,
+    skipped: Boolean(run.skipped),
+    ...(run.error ? { error: run.error } : {}),
+    stdoutBytes: Buffer.byteLength(run.stdout ?? ""),
+    stderrBytes: Buffer.byteLength(run.stderr ?? ""),
+    ...(artifact ? { logPath: artifact.file } : {}),
+  });
+}
 
 export async function run(argv: string[], options: RunOptions = {}): Promise<number> {
   const io = options.io ?? consoleIO();
@@ -173,10 +233,35 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     },
   });
 
-  try {
+  const command = traceableCommand(parsed);
+  const trace = command
+    ? createRunTrace({
+        dir: installRoot(parsed.flags.installDir, process.cwd()),
+        command,
+        cliVersion: VERSION,
+        env,
+        metadata: {
+          apiUrl,
+          projectId: config.projectId ?? null,
+          orgId: config.orgId ?? null,
+          mode: parsed.kind,
+          flags: {
+            json: parsed.flags.json,
+            verbose: parsed.flags.verbose,
+            yes: parsed.flags.yes,
+            planOnly: parsed.flags.planOnly ?? false,
+            apply: parsed.flags.apply ?? false,
+            cloud: parsed.flags.cloud ?? false,
+          },
+        },
+      })
+    : undefined;
+  const runOptions: RunOptions = trace ? { ...options, trace } : options;
+
+  const dispatch = async (): Promise<number> => {
     switch (parsed.kind) {
       case "login":
-        return await login(parsed.token, { io, env, apiUrl, file, config, flags: parsed.flags, options });
+        return await login(parsed.token, { io, env, apiUrl, file, config, flags: parsed.flags, options: runOptions });
       case "logout":
         return logout(io, parsed.flags, file, config, apiUrl);
       case "whoami":
@@ -186,15 +271,15 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "project-use":
         return await projectUse(io, parsed.flags, client, file, config, apiUrl, parsed.id);
       case "doctor":
-        return await doctor(io, parsed.flags, client, config, options.lookupBin ?? whichBin);
+        return await doctor(io, parsed.flags, client, config, runOptions.lookupBin ?? whichBin);
       case "init":
         return parsed.flags.cloud
-          ? await cloudInit(io, parsed.flags, env, options)
-          : await init(io, parsed.flags, client, config, env, file, apiUrl, options);
+          ? await cloudInit(io, parsed.flags, env, runOptions)
+          : await init(io, parsed.flags, client, config, env, file, apiUrl, runOptions);
       case "sync":
-        return await sync(io, parsed.flags, client, config, options);
+        return await sync(io, parsed.flags, client, config, runOptions);
       case "verify-events":
-        return await verifyEvents(io, parsed.flags, options);
+        return await verifyEvents(io, parsed.flags, runOptions);
       case "status":
         return later(io, parsed.flags, "status");
       case "exp-list":
@@ -210,23 +295,30 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
           env,
           file,
           apiUrl,
-          options,
+          runOptions,
           parsed.id,
         );
       case "exp-cloud":
-        return await experimentCloud(io, parsed.flags, env, options);
+        return await experimentCloud(io, parsed.flags, env, runOptions);
       case "exp-fix":
-        return await experimentFix(io, parsed.flags, env, options);
+        return await experimentFix(io, parsed.flags, env, runOptions);
       case "exp-select":
         return later(io, parsed.flags, "experiments");
       default:
         return 1;
     }
+  };
+
+  try {
+    const code = await dispatch();
+    trace?.finish({ exitCode: code, ok: code === 0 });
+    return code;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const flags = "flags" in parsed ? parsed.flags : undefined;
+    trace?.finish({ exitCode: 1, ok: false, error: message });
     if (flags?.json) {
-      emit(io, true, { ok: false, error: message }, message);
+      emit(io, true, { ok: false, error: message, trace: traceSummary(trace) }, message);
     } else {
       io.stderr(`${message}\n`);
     }
@@ -859,10 +951,13 @@ async function instrumentPlanEvents(input: {
   sessionId?: string | null;
   /** Seed tracked events from source on resume, not a fresh plan pass. */
   seedFromSource?: boolean;
+  trace?: RunTrace;
   onBatchComplete?: (names: string[]) => void;
   onValidated?: (names: string[]) => void;
   onSession?: (sessionId: string) => void;
 }): Promise<TrackSummary> {
+  const trace = input.trace;
+  trace?.redact(input.token);
   const limits = resolveTrackLimits(input.dir, input.env);
   const planGuard = createPlanGuard(input.dir, input.plan);
   const startedAt = Date.now();
@@ -917,13 +1012,62 @@ async function instrumentPlanEvents(input: {
     if (added.length > 0) input.onValidated?.(added);
   };
 
-  const runFinalValidation = () =>
-    validateFinalScripts({
+  const runFinalValidation = async (round: number) => {
+    const startedAt = Date.now();
+    const scriptRuns: ScriptRunRecord[] = [];
+    const finalFailures = await validateFinalScripts({
       dir: input.dir,
       env: input.env,
       spawnCommand: input.spawnCommand,
       scripts: limits.finalValidationScripts,
+      onScriptRun: (run) => {
+        scriptRuns.push(run);
+        logScriptRun(trace, run, `final-round-${round}`);
+      },
     });
+    const checks = scriptRuns.map((run) => ({
+      step: run.skipped ? "script" : run.script,
+      ok: run.ok,
+      message: run.skipped
+        ? `${run.script} script not configured`
+        : run.error ?? undefined,
+      script: {
+        script: run.script,
+        command: run.command,
+        args: run.args,
+        exitCode: run.exitCode,
+        durationMs: run.durationMs,
+        ok: run.ok,
+        ...(run.skipped ? { skipped: true } : {}),
+      },
+    }));
+    const durationMs = Date.now() - startedAt;
+    const artifact = trace?.artifact(
+      `validation/final-round-${round}.json`,
+      `${JSON.stringify(
+        {
+          scope: "final",
+          round,
+          ok: finalFailures.length === 0,
+          durationMs,
+          failures: finalFailures,
+          checks,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    trace?.event("validation_completed", {
+      scope: "final",
+      round,
+      ok: finalFailures.length === 0,
+      durationMs,
+      failures: finalFailures.map(formatValidationFailure),
+      checks,
+      ...(artifact ? { artifactPath: artifact.file } : {}),
+    });
+    return finalFailures;
+  };
 
   const buildSummary = (ok: boolean, breakerOverride?: string): TrackSummary => {
     const missing = missingPlanEvents(input.dir, input.plan.events);
@@ -967,11 +1111,49 @@ async function instrumentPlanEvents(input: {
   } catch (err) {
     return fail(err);
   }
-  if (!input.sessionId) input.onSession?.(sessionId);
+  trace?.updateManifest({
+    projectId: input.plan.projectId,
+    mode: input.plan.mode,
+    planHash: input.plan.planHash ?? null,
+    plannedEvents: planNames.length,
+    funnels: input.plan.funnels.length,
+    model: input.launch.model,
+  });
+  trace?.event("track_started", {
+    planHash: input.plan.planHash ?? null,
+    mode: input.plan.mode,
+    model: input.launch.model,
+    planned: planNames.length,
+    batchSize: limits.batchSize,
+    maxRounds: limits.maxRounds,
+    maxStalledRounds: limits.maxStalledRounds,
+    maxEventAttempts: limits.maxEventAttempts,
+    maxOpenCodeFailures: limits.maxOpenCodeFailures,
+    maxDurationMs: limits.maxDurationMs,
+    batchValidationScripts: limits.batchValidationScripts,
+    finalValidationScripts: limits.finalValidationScripts,
+    alreadyTracked: tracked.size,
+    alreadyValidated: validated.size,
+    seedFromSource: Boolean(input.seedFromSource),
+    sessionId,
+  });
+  if (!input.sessionId) {
+    input.onSession?.(sessionId);
+    trace?.event("opencode_session", { sessionId, source: "new" });
+  } else {
+    trace?.event("opencode_session", { sessionId, source: "resumed" });
+  }
 
   // Seed from checkpoint plus whatever is already tracked in source. On resume
   // this skips work for events that landed before a lint failure or budget stop.
-  if (input.seedFromSource) persistCoverage(ordered);
+  if (input.seedFromSource) {
+    const seeded = persistCoverage(ordered);
+    trace?.event("coverage_seeded", {
+      added: seeded,
+      tracked: tracked.size,
+      planned: planNames.length,
+    });
+  }
 
   const stopMessage = (round: number, reason: string): string => {
     const missing = missingPlanEvents(input.dir, input.plan.events);
@@ -1012,7 +1194,7 @@ async function instrumentPlanEvents(input: {
         !lastOpenCodeError &&
         !(pendingValidationErrors && pendingValidationErrors.length > 0)
       ) {
-        const finalFailures = await runFinalValidation();
+        const finalFailures = await runFinalValidation(round);
         if (finalFailures.length === 0) {
           rememberValidated(planNames);
           completed = true;
@@ -1044,6 +1226,7 @@ async function instrumentPlanEvents(input: {
         break;
       }
       const batch = batches[batchIndex];
+      const batchLabel = `round-${round}-batch-${batchIndex + 1}`;
       const batchMissing = new Set(missingPlanEvents(input.dir, batch.events));
       const exhausted = batch.events
         .filter(
@@ -1055,6 +1238,12 @@ async function instrumentPlanEvents(input: {
       if (exhausted.length > 0) {
         persistCoverage(ordered);
         breakerReason = `maximum event attempts (${limits.maxEventAttempts}) reached for ${exhausted.join(", ")}`;
+        trace?.event("batch_stopped", {
+          round,
+          batchIndex: batchIndex + 1,
+          reason: "max_event_attempts",
+          exhausted,
+        });
         stop = true;
         break;
       }
@@ -1087,6 +1276,18 @@ async function instrumentPlanEvents(input: {
       const before = snapshotSourceFiles(input.dir);
       batchesLaunched += 1;
       everLaunched = true;
+      trace?.event("batch_started", {
+        round,
+        batchIndex: batchIndex + 1,
+        totalBatches: batches.length,
+        label: batch.label,
+        events: batch.events.map((event) => event.name),
+        eventCount: batch.events.length,
+        alreadyCovered,
+        firstPass: firstPassEver,
+        sessionId,
+        validationErrors: pendingValidationErrors?.length ?? 0,
+      });
       const result = await launchOpenCode({
         cwd: input.dir,
         env: input.env,
@@ -1097,16 +1298,33 @@ async function instrumentPlanEvents(input: {
         token: input.token,
         stage: "track",
         sessionId,
+        trace,
+        traceLabel: batchLabel,
+        traceContext: {
+          phase: "track",
+          round,
+          batchIndex: batchIndex + 1,
+          events: batch.events.map((event) => event.name),
+        },
         prompt,
         spawnCommand: input.spawnCommand,
       });
       planGuard.assert();
       if (result.code !== 0) {
-        persistCoverage(batch.events);
+        const persisted = persistCoverage(batch.events);
         for (const event of batch.events) needsRemediation.add(event.name);
         lastOpenCodeError = `OpenCode exited ${result.code}.`;
         lastOpenCodeLog = toolLog(result);
         consecutiveOpenCodeFailures += 1;
+        trace?.event("batch_failed", {
+          round,
+          batchIndex: batchIndex + 1,
+          reason: "opencode_exit",
+          exitCode: result.code,
+          consecutiveOpenCodeFailures,
+          coveragePersisted: persisted,
+          tracked: tracked.size,
+        });
         if (consecutiveOpenCodeFailures >= limits.maxOpenCodeFailures) {
           breakerReason = `OpenCode failed ${consecutiveOpenCodeFailures} consecutive time(s)`;
           stop = true;
@@ -1123,6 +1341,23 @@ async function instrumentPlanEvents(input: {
         before,
         alreadyCovered,
         scripts: limits.batchValidationScripts,
+        onScriptRun: (run) => logScriptRun(trace, run, batchLabel),
+      });
+      const validationArtifact = trace?.artifact(
+        `validation/${batchLabel}.json`,
+        `${JSON.stringify(validation, null, 2)}\n`,
+      );
+      trace?.event("validation_completed", {
+        scope: "batch",
+        round,
+        batchIndex: batchIndex + 1,
+        label: batchLabel,
+        ok: validation.ok,
+        durationMs: validation.durationMs,
+        changedFiles: validation.changedFiles,
+        failures: validation.failures.map(formatValidationFailure),
+        checks: validation.checks,
+        ...(validationArtifact ? { artifactPath: validationArtifact.file } : {}),
       });
       if (!validation.ok) {
         const formatted = validation.failures.map(formatValidationFailure);
@@ -1136,6 +1371,15 @@ async function instrumentPlanEvents(input: {
           for (const event of batch.events) needsRemediation.add(event.name);
         }
         if (newlyCovered.length > 0) madeProgress = true;
+        trace?.event("batch_validation_failed", {
+          round,
+          batchIndex: batchIndex + 1,
+          failures: formatted,
+          failedSteps: validation.failures.map((failure) => failure.step),
+          coveragePersisted: newlyCovered,
+          tracked: tracked.size,
+          needsRemediation: [...needsRemediation],
+        });
         continue;
       }
       lastOpenCodeError = null;
@@ -1143,11 +1387,19 @@ async function instrumentPlanEvents(input: {
       pendingValidationErrors = undefined;
       lastValidationErrors = [];
       for (const event of batch.events) needsRemediation.delete(event.name);
-      rememberVerified(batch.events.map((event) => event.name));
+      const newlyVerified = rememberVerified(batch.events.map((event) => event.name));
       if (limits.batchValidationScripts.length > 0) {
         rememberValidated(batch.events.map((event) => event.name));
       }
       madeProgress = true;
+      trace?.event("batch_verified", {
+        round,
+        batchIndex: batchIndex + 1,
+        events: batch.events.map((event) => event.name),
+        newlyVerified,
+        tracked: tracked.size,
+        validated: validated.size,
+      });
     }
 
     if (stop && breakerReason) {
@@ -1163,7 +1415,7 @@ async function instrumentPlanEvents(input: {
       !lastOpenCodeError &&
       !(pendingValidationErrors && pendingValidationErrors.length > 0)
     ) {
-      const finalFailures = await runFinalValidation();
+      const finalFailures = await runFinalValidation(round);
       if (finalFailures.length === 0) {
         rememberValidated(planNames);
         completed = true;
@@ -1196,14 +1448,41 @@ async function instrumentPlanEvents(input: {
   }
   } catch (err) {
     persistCoverage(ordered);
+    trace?.event("track_error", {
+      error: err instanceof Error ? err.message : String(err),
+      round: finalRound,
+      tracked: tracked.size,
+      verified: planNames.length - missingPlanEvents(input.dir, input.plan.events).length,
+      planned: planNames.length,
+    });
     return fail(err);
   }
 
-  if (completed) return buildSummary(true);
+  if (completed) {
+    const summary = buildSummary(true);
+    trace?.event("track_completed", {
+      summary,
+      validated: validated.size,
+      sessionId,
+    });
+    trace?.updateManifest({ outcome: summary.outcome, track: summary, sessionId });
+    return summary;
+  }
   persistCoverage(ordered);
   const reason = breakerReason || "tracking stopped";
+  const summary = buildSummary(false, reason);
+  trace?.event("track_stopped", {
+    reason,
+    round: finalRound,
+    summary,
+    tracked: tracked.size,
+    validated: validated.size,
+    needsRemediation: [...needsRemediation],
+    sessionId,
+  });
+  trace?.updateManifest({ outcome: summary.outcome, track: summary, sessionId });
   const error = new LoggedError(stopMessage(finalRound, reason), lastOpenCodeLog);
-  (error as TrackError).track = buildSummary(false, reason);
+  (error as TrackError).track = summary;
   throw error;
 }
 
@@ -1233,6 +1512,7 @@ async function init(
     spawnCommand: options.spawnCommand,
     requireOpenCode: true,
     reporter: options.reporter,
+    trace: options.trace,
   });
   if ("exitCode" in prepared) return prepared.exitCode;
 
@@ -1265,7 +1545,14 @@ async function init(
         playbook: plan.route?.playbook ?? null,
         mode: plan.mode,
       },
+      trace: traceSummary(options.trace),
     };
+    options.trace?.event("plan_only_complete", {
+      planHash: plan.planHash ?? null,
+      mode: plan.mode,
+      events: plan.events.length,
+      funnels: plan.funnels.length,
+    });
     emit(
       io,
       flags.json,
@@ -1295,6 +1582,12 @@ async function init(
       validatedEvents,
       opencodeSessionId,
     });
+    options.trace?.event("checkpoint_saved", {
+      completed: [...completed],
+      trackedEvents: trackedEvents.length,
+      validatedEvents: validatedEvents.length,
+      opencodeSessionId,
+    });
   };
   const remember = (step: InstrumentStep): void => {
     completed.add(step);
@@ -1309,11 +1602,20 @@ async function init(
     verbose: flags.verbose,
     tty: io.tty,
     reporter: options.reporter,
+    trace: options.trace,
   });
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
     view.fail(step, message, errorLog(err));
-    if (flags.json) emit(io, true, { ok: false, error: message }, message);
+    options.trace?.event("init_failed", { step, error: message });
+    if (flags.json) {
+      emit(
+        io,
+        true,
+        { ok: false, error: message, trace: traceSummary(options.trace) },
+        message,
+      );
+    }
     return 1;
   };
 
@@ -1375,6 +1677,7 @@ async function init(
         migrated: false,
         ...planResultFields(plan),
         track: null,
+        trace: traceSummary(options.trace),
       },
       `\n${text}`,
     );
@@ -1429,9 +1732,14 @@ async function init(
         envFile: ENV_FILE,
         ...planResultFields(plan),
         track: completedTrackSummary(plan, dir),
+        trace: traceSummary(options.trace),
       },
       `\n${text}`,
     );
+    options.trace?.event("init_complete", {
+      resumed: true,
+      track: completedTrackSummary(plan, dir),
+    });
     return 0;
   }
 
@@ -1486,6 +1794,13 @@ async function init(
     runId = requiredField(gateway, "run_id");
     const launch = readOpenCodeLaunch(gateway);
     view.redact(token);
+    options.trace?.event("gateway_token_minted", {
+      purpose: "init",
+      phase: "track",
+      gatewayRunId: runId,
+      model: launch.model,
+    });
+    options.trace?.updateManifest({ gatewayRunId: runId, model: launch.model });
     trackSummary = await instrumentPlanEvents({
       dir,
       env,
@@ -1501,6 +1816,7 @@ async function init(
       alreadyValidated: validatedEvents,
       sessionId: opencodeSessionId,
       seedFromSource: prepared.resumed || trackedEvents.length > 0,
+      trace: options.trace,
       onBatchComplete: (names) => {
         for (const name of names) {
           if (!trackedEvents.includes(name)) trackedEvents.push(name);
@@ -1528,6 +1844,16 @@ async function init(
     trackSummary = (err as TrackError)?.track ?? trackSummary;
     failure = new LoggedError(message, log);
     view.fail(stage, failure.message, failure.log);
+    options.trace?.event("init_failed", {
+      stage,
+      error: message,
+      track: trackSummary,
+      checkpoint: {
+        trackedEvents: trackedEvents.length,
+        validatedEvents: validatedEvents.length,
+        opencodeSessionId,
+      },
+    });
   }
 
   let expireError: string | null = null;
@@ -1549,6 +1875,7 @@ async function init(
           error: message,
           ...planResultFields(plan),
           track: trackSummary,
+          trace: traceSummary(options.trace),
         },
         message,
       );
@@ -1586,10 +1913,19 @@ async function init(
         ingest: ingest ? { receiving: ingest.receiving, lastEventAt: ingest.lastEventAt } : null,
         ...planResultFields(plan),
         track: trackSummary,
+        trace: traceSummary(options.trace),
       },
       code === 0 ? `\n${text}` : text,
     );
   }
+  options.trace?.event("init_complete", {
+    ok: code === 0,
+    projectId,
+    mode: plan.mode,
+    track: trackSummary,
+    ingest,
+    expireError,
+  });
   return code;
 }
 
@@ -1598,10 +1934,26 @@ async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Pr
   const plan = readApprovedPlan(dir);
   if (!plan) {
     const message = "No approved plan found. Run grow init first.";
-    if (flags.json) emit(io, true, { ok: false, error: message }, message);
-    else io.stderr(`${message}\n`);
+    options.trace?.event("verify_failed", { error: message });
+    if (flags.json) {
+      emit(io, true, { ok: false, error: message, trace: traceSummary(options.trace) }, message);
+    } else {
+      io.stderr(`${message}\n`);
+    }
     return 1;
   }
+  options.trace?.updateManifest({
+    projectId: plan.projectId,
+    planHash: plan.planHash ?? null,
+    plannedEvents: plan.events.length,
+    mode: plan.mode,
+  });
+  options.trace?.event("verify_started", {
+    projectId: plan.projectId,
+    planHash: plan.planHash ?? null,
+    planned: plan.events.length,
+    mode: plan.mode,
+  });
   const planErrors: string[] = [];
 
   // Plan integrity: an approved plan carrying a hash must still match both its
@@ -1654,12 +2006,17 @@ async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Pr
       plan.critic.findings.length > 0 ? plan.critic.findings.join("; ") : "no findings";
     planErrors.push(`Plan critic failed (score ${plan.critic.score}): ${findings}.`);
   }
+  options.trace?.event("verify_plan_checks", {
+    planErrors,
+    warnings: validation.warnings,
+  });
 
   const missing = missingPlanEvents(dir, plan.events);
   const env = options.env ?? process.env;
   const spawnCommand = options.spawnCommand ?? defaultSpawn;
   const before = snapshotSourceFiles(dir);
-  const batch = await validateBatch({
+  const batchLabel = "verify";
+  const batchValidation = await validateBatch({
     dir,
     env,
     spawnCommand,
@@ -1667,16 +2024,58 @@ async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Pr
     before,
     alreadyCovered: missing.length === 0,
     skipChangedFileCheck: true,
+    onScriptRun: (run) => logScriptRun(options.trace, run, batchLabel),
   });
-  const validationFailures: ValidationFailure[] = [...batch.failures];
-  if (batch.ok) {
+  const batchArtifact = options.trace?.artifact(
+    "validation/verify-batch.json",
+    `${JSON.stringify(batchValidation, null, 2)}\n`,
+  );
+  options.trace?.event("validation_completed", {
+    scope: "verify",
+    label: batchLabel,
+    ok: batchValidation.ok,
+    durationMs: batchValidation.durationMs,
+    changedFiles: batchValidation.changedFiles,
+    failures: batchValidation.failures.map(formatValidationFailure),
+    checks: batchValidation.checks,
+    ...(batchArtifact ? { artifactPath: batchArtifact.file } : {}),
+  });
+  const validationFailures: ValidationFailure[] = [...batchValidation.failures];
+  if (batchValidation.ok) {
+    const finalStartedAt = Date.now();
+    const finalRuns: ScriptRunRecord[] = [];
     const finalFailures = await validateFinalScripts({
       dir,
       env,
       spawnCommand,
       includeBatchScripts: false,
+      onScriptRun: (run) => {
+        finalRuns.push(run);
+        logScriptRun(options.trace, run, "verify-final");
+      },
     });
     validationFailures.push(...finalFailures);
+    options.trace?.event("validation_completed", {
+      scope: "final",
+      label: "verify-final",
+      ok: finalFailures.length === 0,
+      durationMs: Date.now() - finalStartedAt,
+      failures: finalFailures.map(formatValidationFailure),
+      checks: finalRuns.map((run) => ({
+        step: run.skipped ? "script" : run.script,
+        ok: run.ok,
+        message: run.skipped ? `${run.script} script not configured` : run.error ?? undefined,
+        script: {
+          script: run.script,
+          command: run.command,
+          args: run.args,
+          exitCode: run.exitCode,
+          durationMs: run.durationMs,
+          ok: run.ok,
+          ...(run.skipped ? { skipped: true } : {}),
+        },
+      })),
+    });
   }
   const errors = [
     ...planErrors,
@@ -1694,7 +2093,15 @@ async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Pr
     errors,
     validationFailures,
     warnings: validation.warnings,
+    trace: traceSummary(options.trace),
   };
+  options.trace?.event("verify_result", {
+    ok,
+    planned: plan.events.length,
+    missing,
+    planErrors,
+    validationFailures,
+  });
   const lines: string[] = [];
   if (missing.length > 0) {
     lines.push(`Missing tracking calls for ${missing.length} event(s): ${missing.join(", ")}`);
@@ -1752,6 +2159,7 @@ async function sync(
     verbose: flags.verbose,
     tty: io.tty,
     reporter: options.reporter,
+    trace: options.trace,
   });
 
   const stop = (step: string, err: unknown): number => {
@@ -1811,9 +2219,21 @@ async function sync(
   emit(
     io,
     flags.json,
-    { ok: true, projectId, journeys: syncedJourney, funnels: funnels.length },
+    {
+      ok: true,
+      projectId,
+      journeys: syncedJourney,
+      funnels: funnels.length,
+      trace: traceSummary(options.trace),
+    },
     `Synced${syncedJourney ? " journeys and" : ""} ${funnels.length} funnel(s).`,
   );
+  options.trace?.event("sync_complete", {
+    projectId,
+    journeys: syncedJourney,
+    funnels: funnels.length,
+    planHash: plan?.planHash ?? null,
+  });
   return 0;
 }
 
@@ -2077,6 +2497,7 @@ async function experimentImplement(
     verbose: flags.verbose,
     tty: io.tty,
     reporter: options.reporter,
+    trace: options.trace,
   });
   const stop = (step: string, err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
@@ -2203,6 +2624,7 @@ async function experimentImplement(
         }),
         view,
         spawnCommand,
+        trace: options.trace,
       });
       if (result.code !== 0) {
         throw new LoggedError(`OpenCode exited ${result.code}.`, toolLog(result));
@@ -2244,6 +2666,7 @@ async function experimentImplement(
         }),
         view,
         spawnCommand,
+        trace: options.trace,
       });
       if (result.code !== 0) {
         throw new LoggedError(`OpenCode exited ${result.code}.`, toolLog(result));
@@ -2375,6 +2798,7 @@ async function experimentCloud(
     verbose: flags.verbose,
     tty: io.tty,
     reporter: options.reporter,
+    trace: options.trace,
   });
   view.redact(gatewayToken);
   if (env.HELIX_REPO_TOKEN) view.redact(env.HELIX_REPO_TOKEN);
@@ -2417,6 +2841,9 @@ async function experimentCloud(
       stage: "plan",
       planFile,
       prompt: experimentPlanBrief({ card, journey: journey.brief, planFile }),
+      trace: options.trace,
+      traceLabel: "experiment-plan",
+      traceContext: { phase: "experiment", stage: "plan", experimentId: card.experimentId },
       spawnCommand,
     });
     if (planResult.code !== 0) {
@@ -2444,6 +2871,9 @@ async function experimentCloud(
         env: names,
         journey: journey.brief,
       }),
+      trace: options.trace,
+      traceLabel: "experiment-track",
+      traceContext: { phase: "experiment", stage: "track", experimentId: card.experimentId },
       spawnCommand,
     });
     if (trackResult.code !== 0) {
@@ -2536,6 +2966,7 @@ async function experimentFix(
     verbose: flags.verbose,
     tty: io.tty,
     reporter: options.reporter,
+    trace: options.trace,
   });
   view.redact(gatewayToken);
   if (env.HELIX_REPO_TOKEN) view.redact(env.HELIX_REPO_TOKEN);
@@ -2560,6 +2991,9 @@ async function experimentFix(
       token: gatewayToken,
       stage: "track",
       prompt: fixGapsBrief({ prNumber, headRef, missingPlan, missingCards }),
+      trace: options.trace,
+      traceLabel: "fix-gaps",
+      traceContext: { phase: "fix", prNumber, headRef, missingPlan, missingCards },
       spawnCommand,
     });
     if (fixed.code !== 0) {
@@ -2775,6 +3209,7 @@ async function cloudInit(
     verbose: flags.verbose,
     tty: io.tty,
     reporter: options.reporter,
+    trace: options.trace,
   });
   view.redact(gatewayToken);
   view.redact(cauldronKey);
@@ -3109,6 +3544,9 @@ async function cloudInit(
           requiredConcepts,
           ...(requirementsHash ? { requirementsHash } : {}),
         }),
+        trace: options.trace,
+        traceLabel: "cloud-plan",
+        traceContext: { phase: "plan", mode },
         spawnCommand,
       });
       if (planResult.code !== 0) {
@@ -3237,6 +3675,7 @@ async function cloudInit(
       launch,
       token: gatewayToken,
       spawnCommand,
+      trace: options.trace,
     });
     view.done("track");
 
@@ -3592,6 +4031,7 @@ async function launchExperimentStage(input: {
   prompt: string;
   view: GrowRun;
   spawnCommand: SpawnCommand;
+  trace?: RunTrace;
 }): Promise<{
   result: { code: number; stdout?: string; stderr?: string };
   runId: string;
@@ -3606,6 +4046,17 @@ async function launchExperimentStage(input: {
   const runId = requiredField(gateway, "run_id");
   const launch = readOpenCodeLaunch(gateway);
   input.view.redact(token);
+  input.trace?.event("gateway_token_minted", {
+    purpose: "experiment",
+    phase: input.stage,
+    experimentId: input.card.experimentId,
+    gatewayRunId: runId,
+    model: launch.model,
+  });
+  input.trace?.updateManifest({
+    experimentId: input.card.experimentId,
+    model: launch.model,
+  });
   try {
     const result = await launchOpenCode({
       cwd: input.dir,
@@ -3618,6 +4069,14 @@ async function launchExperimentStage(input: {
       stage: input.stage,
       planFile: input.planFile,
       prompt: input.prompt,
+      trace: input.trace,
+      traceLabel: `experiment-${input.stage}`,
+      traceContext: {
+        phase: "experiment",
+        stage: input.stage,
+        experimentId: input.card.experimentId,
+        gatewayRunId: runId,
+      },
       spawnCommand: input.spawnCommand,
     });
     return { result, runId };
