@@ -37,6 +37,8 @@ export type SavedRun = {
   validatedEvents?: string[];
   /** Deterministic plan edit ids already applied. */
   appliedEdits?: string[];
+  /** Explicit fallback task ids already finished. */
+  appliedFallbacks?: string[];
   /** Hash of the approved plan written with this run. */
   planHash?: string;
   /** OpenCode session continued across implementation batches. */
@@ -56,6 +58,7 @@ export function readInstrumentation(
   trackedEvents: string[];
   validatedEvents: string[];
   appliedEdits: string[];
+  appliedFallbacks: string[];
   planHash: string | null;
   opencodeSessionId: string | null;
 } | null {
@@ -67,6 +70,7 @@ export function readInstrumentation(
     trackedEvents: run.trackedEvents ?? [],
     validatedEvents: run.validatedEvents ?? [],
     appliedEdits: run.appliedEdits ?? [],
+    appliedFallbacks: run.appliedFallbacks ?? [],
     planHash: run.planHash ?? null,
     opencodeSessionId: run.opencodeSessionId ?? null,
   };
@@ -81,6 +85,7 @@ export function saveInstrumentation(
     trackedEvents?: string[];
     validatedEvents?: string[];
     appliedEdits?: string[];
+    appliedFallbacks?: string[];
     planHash?: string | null;
     opencodeSessionId?: string | null;
   },
@@ -94,6 +99,10 @@ export function saveInstrumentation(
     input.validatedEvents !== undefined ? input.validatedEvents : existing?.validatedEvents;
   const appliedEdits =
     input.appliedEdits !== undefined ? input.appliedEdits : existing?.appliedEdits;
+  const appliedFallbacks =
+    input.appliedFallbacks !== undefined
+      ? input.appliedFallbacks
+      : existing?.appliedFallbacks;
   const opencodeSessionId =
     input.opencodeSessionId !== undefined
       ? input.opencodeSessionId
@@ -119,6 +128,9 @@ export function saveInstrumentation(
   }
   if (appliedEdits && appliedEdits.length > 0) {
     run.appliedEdits = [...new Set(appliedEdits)];
+  }
+  if (appliedFallbacks && appliedFallbacks.length > 0) {
+    run.appliedFallbacks = [...new Set(appliedFallbacks)];
   }
   if (planHash) run.planHash = planHash;
   if (opencodeSessionId) run.opencodeSessionId = opencodeSessionId;
@@ -272,6 +284,13 @@ function normalizeRun(value: unknown): SavedRun | null {
       .map((item) => item.trim())
       .filter(Boolean))];
     if (edits.length > 0) saved.appliedEdits = edits;
+  }
+  if (Array.isArray(run.appliedFallbacks)) {
+    const fallbacks = [...new Set(run.appliedFallbacks
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean))];
+    if (fallbacks.length > 0) saved.appliedFallbacks = fallbacks;
   }
   if (typeof run.opencodeSessionId === "string" && run.opencodeSessionId.trim()) {
     saved.opencodeSessionId = run.opencodeSessionId.trim();

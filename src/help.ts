@@ -43,7 +43,7 @@ Install
   grow init --plan-only [--install-dir <path>] [--project <id>]  Draft, validate, and critic-review the plan. Saves the approved plan and plan hash; changes no source files, env files, or packages.
   grow init --apply [--install-dir <path>] [--project <id>]  Implement the existing approved plan only after its plan hash and passing critic score verify. Never drafts a new plan.
   grow sync [--install-dir <path>]  Re-push the saved journey map and funnels in this repository to Helix.
-  grow verify-events [--install-dir <path>]  Check the approved plan events appear in real tracking calls in source.
+  grow verify-events [--install-dir <path>] [--local-capture]  Check the approved plan events appear in real tracking calls in source. With --local-capture, run repo scripts against a local Cauldron-compatible listener and report runtime capture status.
 
 Experiments
   grow experiments                  Cards stored by the suggestion agent
@@ -65,6 +65,7 @@ Flags
   --plan-only       With init (local or --cloud): plan and save only; no source edits or key minting
   --apply           With init (local or --cloud): apply the existing approved plan after hash/critic checks
   --no-push         With init --cloud: commit the instrumentation locally and stage it; no branch push
+  --local-capture   With verify-events: run repo scripts against a local Cauldron-compatible capture listener
   --branch <name>   With exp implement: branch to commit the change on (default helix/experiment-<code>)
   --api-url <url>   Helix engine (default https://helix-engine.wekan.company; HELIX_API_URL overrides)
   --install-dir     Repository OpenCode edits (default: the current directory)

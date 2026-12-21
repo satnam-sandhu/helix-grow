@@ -21,6 +21,7 @@ import { scanRepoEvidence } from "../dist/repo-scan.js";
 import { uploadFunnelsPlan, uploadJourney, provisionCauldron } from "../dist/engine-sync.js";
 import { opencodePermissions } from "../dist/init.js";
 import { planBrief } from "../dist/plan.js";
+import { startLocalCaptureServer } from "../dist/local-capture.js";
 import { run } from "../dist/cli.js";
 
 function write(root, rel, text) {
@@ -408,6 +409,302 @@ test("v3 prompt asks for one funnel per bucket and existing-first edits; track p
     ),
     false,
   );
+});
+
+test("local capture server accepts Cauldron collect batches and waits for expected events", async () => {
+  const server = await startLocalCaptureServer();
+  try {
+    const response = await fetch(`${server.url}/v1/collect`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer test" },
+      body: JSON.stringify({
+        sent_at: new Date().toISOString(),
+        batch: [
+          {
+            event_id: "e1",
+            type: "track",
+            event: "opened_app",
+            timestamp: new Date().toISOString(),
+            anonymous_id: "anon_1",
+            properties: { surface: "web" },
+          },
+          {
+            event_id: "e2",
+            type: "track",
+            event: "saw_answer",
+            timestamp: new Date().toISOString(),
+            anonymous_id: "anon_1",
+          },
+        ],
+      }),
+    });
+    assert.equal(response.status, 202);
+    const waited = await server.waitForEvents(["opened_app", "saw_answer"], 500);
+    assert.equal(waited.ok, true);
+    assert.deepEqual(server.eventNames().sort(), ["opened_app", "saw_answer"]);
+    const missing = await server.waitForEvents(["opened_app", "never_sent"], 10);
+    assert.equal(missing.ok, false);
+    assert.deepEqual(missing.missing, ["never_sent"]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("verify-events --local-capture reports runtime verified, partial, and unverified statuses", async () => {
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const planFixture = () => ({
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Runtime verification plan.",
+    answers: {},
+    events: [
+      { name: "opened_app", route: "/", journey: "/", why: "Open." },
+      { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Value." },
+    ],
+    funnels: [funnel("activation", "opened_app", "saw_answer")],
+  });
+  const runCase = async (postEvents) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-v3-runtime-"));
+    write(
+      root,
+      "package.json",
+      JSON.stringify({ name: "app", scripts: { test: "node --test" } }),
+    );
+    writePlan(root, planFixture());
+    write(root, "src/grow-analytics.ts", "trackEvent('opened_app', {});\ntrackEvent('saw_answer', {});\n");
+    const configFile = path.join(root, "grow.json");
+    fs.writeFileSync(configFile, JSON.stringify({ apiUrl: "http://engine.test" }));
+    const io = { out: [], err: [], stdout(t) { this.out.push(t); }, stderr(t) { this.err.push(t); } };
+    const code = await run(
+      ["verify-events", "--install-dir", root, "--json", "--local-capture"],
+      {
+        io,
+        configFile,
+        env: {},
+        spawnCommand: async (command, args, options) => {
+          if (args.includes("test") && options.env.GROW_LOCAL_CAPTURE_URL) {
+            await fetch(`${options.env.GROW_LOCAL_CAPTURE_URL}/v1/collect`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                sent_at: new Date().toISOString(),
+                batch: postEvents.map((name, index) => ({
+                  event_id: `e${index}`,
+                  type: "track",
+                  event: name,
+                  timestamp: new Date().toISOString(),
+                  anonymous_id: "a1",
+                })),
+              }),
+            });
+          }
+          return { code: 0 };
+        },
+      },
+    );
+    return { code, body: JSON.parse(io.out.join("")) };
+  };
+
+  const verified = await runCase(["opened_app", "saw_answer"]);
+  assert.equal(verified.code, 0);
+  assert.equal(verified.body.runtime.status, "verified");
+  assert.deepEqual(verified.body.runtime.capturedEvents.sort(), ["opened_app", "saw_answer"]);
+  assert.match(verified.body.runtime.listenerUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+
+  const partial = await runCase(["opened_app"]);
+  assert.equal(partial.code, 0);
+  assert.equal(partial.body.runtime.status, "partial");
+  assert.deepEqual(partial.body.runtime.missing, ["saw_answer"]);
+
+  const unverified = await runCase([]);
+  assert.equal(unverified.code, 0);
+  assert.equal(unverified.body.runtime.status, "unverified");
+  assert.match(unverified.body.runtime.reason, /No runtime event was captured/);
+});
+
+test("init --apply runs an explicit bounded fallback task when deterministic edits cannot express it", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-v3-fallback-"));
+  const configFile = path.join(root, "grow.json");
+  fs.writeFileSync(
+    configFile,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  write(root, "package.json", JSON.stringify({ name: "app" }));
+  write(
+    root,
+    "src/auth.ts",
+    [
+      "export function login() {",
+      "  resetAuthRace();",
+      "  trackEvent('auth_login_completed', { surface: 'auth' });",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const inventory = buildExistingInventory({
+    filesScanned: 1,
+    routes: ["/auth"],
+    surfaces: [],
+    existingCalls: [
+      { name: "auth_login_completed", file: "src/auth.ts", line: 3, kind: "trackEvent" },
+    ],
+  });
+  const plan = completePlan({
+    mode: "instrument",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [{ framework: "next", ends: { "/chat": [["/", "/chat"]] } }] },
+    existingInventory: inventory,
+    existingEventNames: inventory.eventNames,
+    planVersion: 3,
+    critic: { score: 9, passed: true, findings: [] },
+    model: {
+      summary: "Add a login start event via a bounded fallback task.",
+      events: [
+        event("auth_login_started", "/auth", "Login starts.", { origin: "new" }),
+        event("auth_login_completed", "/auth", "Login completes.", { origin: "existing" }),
+      ],
+      funnels: [funnel("activation", "auth_login_started", "auth_login_completed")],
+      funnelGaps: [
+        { bucket: "acquisition", reason: "No separate entry event." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "insert_only",
+        edits: [],
+        fallbackTasks: [
+          {
+            id: "auth-start-fallback",
+            prompt:
+              "Add trackEvent('auth_login_started', { surface: 'auth' }) after resetAuthRace() in src/auth.ts.",
+            files: ["src/auth.ts"],
+            event: "auth_login_started",
+            maxAttempts: 2,
+          },
+        ],
+      },
+    },
+  });
+  writePlan(root, plan);
+  write(
+    root,
+    ".helix/grow-checkpoint.json",
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "instrumentation",
+          id: "instrumentation",
+          projectId: "proj_1",
+          completed: ["plan"],
+          journeyDocument: { projects: [{ framework: "next", ends: {} }] },
+          journeyBrief: "Saved journey map",
+        },
+      ],
+    }),
+  );
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const gateway = {
+    run_id: "run_fallback",
+    token: "hx_run_fallback",
+    base_url: "http://localhost:8000/grow/proxy/v1",
+    model: "anthropic/claude-sonnet-4-6",
+    api_key_env: "ANTHROPIC_API_KEY",
+    clear_env: [],
+    opencode: {
+      anthropic: {
+        settings: {
+          baseURL: "http://localhost:8000/grow/proxy/v1",
+          apiKey: "{env:ANTHROPIC_API_KEY}",
+        },
+      },
+    },
+  };
+  const calls = [];
+  const opencodePrompts = [];
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.endsWith("/auth/me")) {
+      return json({
+        user: { id: "u1", email: "a@b.c" },
+        organizations: [
+          {
+            id: "o1",
+            name: "Nitro",
+            plan_tier: "free",
+            projects: [
+              { id: "proj_1", name: "Nitro Stack", status: "active", product_dna_complete: true },
+            ],
+          },
+        ],
+      });
+    }
+    if (href.endsWith("/journeys")) return json({ id: "j1" }, 201);
+    if (href.endsWith("/grow/funnels")) return json({ saved: [] }, 201);
+    if (href.endsWith("/cauldron/stream")) return json({ stream_id: "s1" });
+    if (href.endsWith("/cauldron/keys")) {
+      return json({ secret: "hx_live_testkey", prefix: "hx", ingest_url: "http://ingest.test" });
+    }
+    if (href.endsWith("/grow/gateway-token")) return json(gateway);
+    if (href.endsWith("/grow/gateway-token/run_fallback/expire")) return json({ run_id: "run_fallback" });
+    return new Response("not found", { status: 404 });
+  };
+  let opencodeAttempts = 0;
+  const io = { out: [], err: [], stdout(t) { this.out.push(t); }, stderr(t) { this.err.push(t); } };
+  const code = await run(["init", "--install-dir", root, "--yes", "--json", "--apply"], {
+    io,
+    configFile,
+    env: { PATH: "/usr/bin" },
+    fetchImpl,
+    lookupBin: async (name) =>
+      ["opencode", "npm"].includes(name) ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "npm") return { code: 0 };
+      if (command === "opencode") {
+        opencodeAttempts += 1;
+        opencodePrompts.push(String(args.at(-1)));
+        if (opencodeAttempts === 1) return { code: 1, stderr: "transient failure" };
+        const file = path.join(options.cwd, "src/auth.ts");
+        const source = fs.readFileSync(file, "utf8");
+        fs.writeFileSync(
+          file,
+          source.replace(
+            "  resetAuthRace();",
+            "  resetAuthRace();\n  trackEvent('auth_login_started', { surface: 'auth' });",
+          ),
+        );
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    prompt: async () => "yes",
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.equal(opencodeAttempts, 2);
+  assert.equal(opencodePrompts.some((prompt) => /Only edit these files: src\/auth\.ts/.test(prompt)), true);
+  assert.equal(opencodePrompts.some((prompt) => /auth_login_started/.test(prompt)), true);
+  assert.ok(calls.some((href) => href.endsWith("/grow/gateway-token")));
+  assert.ok(calls.some((href) => href.endsWith("/expire")));
+  assert.match(fs.readFileSync(path.join(root, "src/auth.ts"), "utf8"), /auth_login_started/);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  const runRecord = checkpoint.runs.find((item) => item.projectId === "proj_1");
+  assert.deepEqual(runRecord.appliedFallbacks, ["auth-start-fallback"]);
+  assert.equal(runRecord.completed.includes("track"), true);
 });
 
 test("init --apply runs deterministic edits and engine sync without an OpenCode track run", async () => {

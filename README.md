@@ -189,12 +189,32 @@ OpenCode transcript can be inspected by session id for deeper tool-call detail.
 
 - Plan v3 edits are applied deterministically by exact anchor resolution
   (line numbers are hints; missing/ambiguous anchors fail stale rather than
-  fuzzy-edit). The legacy OpenCode tracking path remains for v2 plans: approved
-  events are batched by action family into batches of **25** by default, and one
-  OpenCode session continues across batches (and across resumes).
+  fuzzy-edit). Complex changes that cannot be expressed as exact edits can be
+  declared as bounded `implementation.fallbackTasks` (file allowlist, optional
+  event acceptance check, 1–3 attempts); each task runs as a narrow OpenCode
+  fallback worker with its own trace/session and stops if attempts are exhausted.
+  The legacy OpenCode tracking path remains for v2 plans: approved events are
+  batched by action family into batches of **25** by default, and one OpenCode
+  session continues across batches (and across resumes).
 - Implementation-stage OpenCode permissions deny reading `.helix/**` (including
   `.helix/grow-runs` traces and checkpoints); plan stage may read
   `.helix/grow-evidence.md` and write only `.helix/grow-plan.json`.
+
+### Runtime capture verification
+
+`grow verify-events --local-capture` starts a bounded local Cauldron-compatible
+listener on `127.0.0.1` (`POST /v1/collect`) and runs the repository's validation
+scripts with `CAULDRON_HOST`/`VITE_CAULDRON_HOST`/`EXPO_PUBLIC_CAULDRON_HOST` (and
+`CAULDRON_KEY`) pointed at it. The JSON result includes a `runtime` report:
+
+- `verified` — every approved plan event was observed at runtime;
+- `partial` — some events were observed and some expected events are missing;
+- `unverified` — no runtime event was captured, or the plan has no events.
+
+`GROW_LOCAL_CAPTURE_WAIT_MS` bounds the post-script wait (default 1500ms). Set
+`GROW_REQUIRE_RUNTIME_CAPTURE=1` to make `verify-events` fail unless runtime
+capture is `verified`; without it, unverified/partial status is reported
+explicitly without changing static verification success.
 - Intermediate batches run the changed-file snapshot, syntax check, and
   deterministic coverage check. `typecheck`, `lint`, `build`, and `test` run
   once at final validation, so a full-repo `eslint .` does not run after every
@@ -220,6 +240,8 @@ Override limits per run with environment variables or a
 | `GROW_TRACK_MAX_MS` | `2700000` (45 min) | Wall-clock budget per run |
 | `GROW_TRACK_BATCH_SCRIPTS` | empty | Comma-separated package scripts after each batch |
 | `GROW_TRACK_FINAL_SCRIPTS` | `typecheck,lint,build,test` | Comma-separated final validation scripts |
+| `GROW_LOCAL_CAPTURE_WAIT_MS` | `1500` | `verify-events --local-capture` post-script capture wait (ms) |
+| `GROW_REQUIRE_RUNTIME_CAPTURE` | unset | `1` makes `verify-events` fail unless runtime capture is verified |
 
 The funnel upload is one `POST /projects/<id>/grow/funnels` with `source`,
 `funnels`, every planned event name in `events`, and the activation value events

@@ -763,10 +763,66 @@ function validateImplementation(
       if (issue) errors.push(`${where}: ${issue}`);
     }
   });
+  const fallbackEvents = new Set<string>();
+  if (value.fallbackTasks !== undefined) {
+    if (!Array.isArray(value.fallbackTasks)) {
+      errors.push("plan.implementation.fallbackTasks must be an array when present.");
+    } else {
+      value.fallbackTasks.forEach((raw, index) => {
+        const where = `plan.implementation.fallbackTasks[${index}]`;
+        if (!isRecord(raw)) {
+          errors.push(`${where} must be an object.`);
+          return;
+        }
+        const id = typeof raw.id === "string" ? raw.id.trim() : "";
+        if (!id) errors.push(`${where}.id must be a non-empty string.`);
+        else if (ids.has(id)) errors.push(`${where}.id repeats "${id}".`);
+        else ids.add(id);
+        if (typeof raw.prompt !== "string" || raw.prompt.trim().length === 0) {
+          errors.push(`${where}.prompt must be a non-empty string.`);
+        }
+        if (raw.files !== undefined) {
+          if (!Array.isArray(raw.files)) {
+            errors.push(`${where}.files must be an array when present.`);
+          } else {
+            raw.files.forEach((file, fileIndex) => {
+              if (typeof file !== "string" || !file.trim()) {
+                errors.push(`${where}.files[${fileIndex}] must be a non-empty string.`);
+              } else if (!isSafeEditPath(file.trim())) {
+                errors.push(`${where}.files[${fileIndex}] is not an allowed edit path: ${file}`);
+              }
+            });
+          }
+        }
+        if (raw.event !== undefined) {
+          if (typeof raw.event !== "string" || raw.event.trim().length === 0) {
+            errors.push(`${where}.event must be a non-empty string when present.`);
+          } else {
+            const eventName = raw.event.trim();
+            if (!eventNames.has(eventName)) {
+              errors.push(`${where}.event "${eventName}" is not in plan.events.`);
+            } else {
+              fallbackEvents.add(eventName);
+            }
+          }
+        }
+        if (raw.maxAttempts !== undefined) {
+          if (
+            typeof raw.maxAttempts !== "number" ||
+            !Number.isInteger(raw.maxAttempts) ||
+            raw.maxAttempts < 1 ||
+            raw.maxAttempts > 3
+          ) {
+            errors.push(`${where}.maxAttempts must be an integer from 1 to 3 when present.`);
+          }
+        }
+      });
+    }
+  }
   for (const name of newEventNames) {
-    if (!editedEvents.has(name)) {
+    if (!editedEvents.has(name) && !fallbackEvents.has(name)) {
       errors.push(
-        `plan.implementation has no edit for new event "${name}"; every new event needs a deterministic edit.`,
+        `plan.implementation has no edit or fallback task for new event "${name}"; every new event needs a deterministic edit or explicit fallback task.`,
       );
     }
   }

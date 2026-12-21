@@ -451,11 +451,13 @@ export function planBrief(input: PlanBriefInput): string {
           "For migrate/insert implementation, every new event needs an implementation.edits entry with: id, event, file, lineHint, exact unique anchor phrase from the source, op (insert_after, insert_before, or replace), text, and kind. The anchor must exist uniquely in the file; lineHint is a hint, not the contract. Do not propose a new event if you cannot cite a real file/line/anchor.",
           'For migrate mode, plan only migration/sdk_wire edits when the existing event set is enough to build the core funnels; strategy is "migrate_only". Add new_event edits only for missing funnel steps, and use strategy "migrate_and_insert". Never rename existing events by default.',
           "Use funnelGaps entries for buckets with no supporting events instead of inventing events for them.",
+          "If a change cannot be expressed as an exact anchor edit, add an implementation.fallbackTasks entry with id, prompt, files, event (when applicable), and maxAttempts (1-3) instead of guessing.",
         ]
       : v3
         ? [
             "Every new event needs an implementation.edits entry with: id, event, file, lineHint, exact unique anchor phrase from the source, op (insert_after, insert_before, or replace), text, and kind. The anchor must exist uniquely in the file; lineHint is a hint, not the contract. Do not propose a new event if you cannot cite a real file/line/anchor.",
             "Use funnelGaps entries for buckets with no supporting events instead of inventing events for them.",
+            "If a change cannot be expressed as an exact anchor edit, add an implementation.fallbackTasks entry with id, prompt, files, event (when applicable), and maxAttempts (1-3) instead of guessing.",
           ]
         : []),
     ...mode,

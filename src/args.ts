@@ -15,6 +15,8 @@ export type GlobalFlags = {
   apply?: boolean;
   /** Staged cloud run: commit locally and return the patch; no branch push. */
   noPush?: boolean;
+  /** verify-events: run repo scripts against a local Cauldron-compatible capture listener. */
+  localCapture?: boolean;
 };
 
 export type Parsed =
@@ -99,6 +101,10 @@ export function parseArgs(argv: string[]): Parsed {
     }
     if (arg === "--no-push") {
       flags.noPush = true;
+      continue;
+    }
+    if (arg === "--local-capture") {
+      flags.localCapture = true;
       continue;
     }
     if (arg === "--api-url") {
@@ -187,6 +193,9 @@ export function parseArgs(argv: string[]): Parsed {
   }
   if (flags.noPush && flags.planOnly) {
     return { kind: "error", message: "--no-push cannot be combined with --plan-only" };
+  }
+  if (flags.localCapture && positionals[0] !== "verify-events") {
+    return { kind: "error", message: "--local-capture is only valid with grow verify-events" };
   }
   if (flags.branch !== undefined) {
     if (flags.branch.trim().length === 0) {
