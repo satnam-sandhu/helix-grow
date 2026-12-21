@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { ensureHelixGitignored } from "./gitignore.js";
 import { formatRepoEvidence, type RepoEvidence } from "./repo-scan.js";
 import { SEMANTIC_CONCEPT_IDS, SEMANTIC_ENTITY_TYPES } from "./semantic-ontology.js";
 
@@ -35,6 +36,7 @@ export function writePlanEvidence(
     "",
   ];
   const file = path.join(dir, PLAN_EVIDENCE_FILE);
+  ensureHelixGitignored(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, sections.join("\n"));
   return PLAN_EVIDENCE_FILE;

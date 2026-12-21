@@ -674,6 +674,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.match(envText, /NEXT_PUBLIC_CAULDRON_HOST=http:\/\/ingest.test/);
   assert.doesNotMatch(envText, /hx_run/);
   assert.match(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), /\.env\.local/);
+  assert.match(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), /^\.helix\/$/m);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   assert.equal(pkg.dependencies["helix-cauldron"], "0.1.0");
   assert.equal(pkg.dependencies.next, "15.0.0");

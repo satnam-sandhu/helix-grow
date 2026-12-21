@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { ensureHelixGitignored } from "./gitignore.js";
 import {
   formatRepoEvidence,
   type RepoEvidence,
@@ -1117,6 +1118,7 @@ export function planHashMatches(plan: InstrumentationPlan | null | undefined): b
 
 export function writePlan(dir: string, plan: InstrumentationPlan): string {
   const file = path.join(dir, PLAN_FILE);
+  ensureHelixGitignored(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const hash = planHashForPlan(plan);
   plan.planHash = hash;

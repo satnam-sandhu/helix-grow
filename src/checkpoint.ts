@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { ensureHelixGitignored } from "./gitignore.js";
 import type { JourneyRead } from "./rhumb.js";
 
 export const CHECKPOINT_FILE = ".helix/grow-checkpoint.json";
@@ -208,6 +209,7 @@ function readRun(dir: string, implementation: ImplementationKind, id: string): S
 
 function writeRun(dir: string, run: SavedRun): void {
   const file = path.join(dir, CHECKPOINT_FILE);
+  ensureHelixGitignored(dir);
   const body = readFile(file);
   const runs = body.runs.filter((item) => !(item.implementation === run.implementation && item.id === run.id));
   runs.push(run);

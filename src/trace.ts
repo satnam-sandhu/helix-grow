@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { ensureHelixGitignored } from "./gitignore.js";
+
 export type TraceFields = Record<string, unknown>;
 
 export type TraceSummary = {
@@ -134,7 +136,8 @@ export function createRunTrace(input: {
   const env = input.env ?? process.env;
   const enabled = !traceDisabled(env);
   const runId = input.runId?.trim() || newRunId();
-  const baseDir = (env.GROW_TRACE_DIR ?? "").trim()
+  const customTraceDir = (env.GROW_TRACE_DIR ?? "").trim();
+  const baseDir = customTraceDir
     ? path.resolve(env.GROW_TRACE_DIR as string)
     : path.join(path.resolve(input.dir), ".helix", "grow-runs");
   const directory = path.join(baseDir, runId);
@@ -147,6 +150,7 @@ export function createRunTrace(input: {
   const fetchImpl = input.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
 
   if (enabled) {
+    if (!customTraceDir) ensureHelixGitignored(input.dir);
     try {
       fs.mkdirSync(directory, { recursive: true });
       fs.writeFileSync(

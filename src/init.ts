@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { ensureHelixGitignored, ensureIgnore } from "./gitignore.js";
 import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./plan.js";
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
 import { parseModelPricing, pricingLabel, type ModelPricing } from "./model-cost.js";
@@ -54,12 +55,7 @@ export function upsertEnv(text: string, values: Record<string, string>): string 
   return `${kept.join("\n")}\n`;
 }
 
-export function ensureIgnore(text: string, entry: string): string {
-  const lines = text.split(/\r?\n/).map((line) => line.trim());
-  if (lines.includes(entry)) return text.endsWith("\n") || text.length === 0 ? text : `${text}\n`;
-  const base = text.length === 0 || text.endsWith("\n") ? text : `${text}\n`;
-  return `${base}${entry}\n`;
-}
+export { ensureIgnore };
 
 /** The version/range written into package.json for a pinned package spec. */
 export function packageDependencySpec(spec: string = SDK_SPEC): string {
@@ -457,6 +453,7 @@ export function writeProjectEnv(targetDir: string, key: string, host: string, na
   const ignorePath = path.join(targetDir, ".gitignore");
   const ignore = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, "utf8") : "";
   fs.writeFileSync(ignorePath, ensureIgnore(ignore, ENV_FILE));
+  ensureHelixGitignored(targetDir);
 }
 
 export function writeCloudEnvExample(targetDir: string, names: EnvNames = envNames("node")): void {
@@ -554,6 +551,7 @@ export async function launchOpenCode(input: {
   traceContext?: Record<string, unknown>;
   spawnCommand?: SpawnCommand;
 }): Promise<SpawnResult> {
+  ensureHelixGitignored(input.cwd);
   const run = input.spawnCommand ?? defaultSpawn;
   const trace = input.trace;
   const stage = input.stage ?? "plan";

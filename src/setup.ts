@@ -4,6 +4,7 @@ import path from "node:path";
 import type { GlobalFlags } from "./args.js";
 import { saveInstrumentation, readInstrumentation, type InstrumentStep } from "./checkpoint.js";
 import { ApiError, createClient, type HelixClient } from "./client.js";
+import { ensureHelixGitignored } from "./gitignore.js";
 import { refreshSession } from "./session-refresh.js";
 import { writeConfig, type GrowConfig } from "./config.js";
 import { detectInstrumentation, describeInstrumentation, type InstrumentationDetection } from "./instrumentation.js";
@@ -138,6 +139,7 @@ export async function prepareSetup(input: {
     dir = confirmed;
   }
 
+  ensureHelixGitignored(dir);
   const config: GrowConfig = {
     ...input.config,
     apiUrl: input.apiUrl,
