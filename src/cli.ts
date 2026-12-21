@@ -59,6 +59,7 @@ import {
 } from "./plan-requirements.js";
 import { resolvePolicy, routePolicy, type PolicySignals } from "./policy.js";
 import { scanRepoEvidence } from "./repo-scan.js";
+import { writePlanEvidence } from "./plan-evidence.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
 import { partitionPlanEvents } from "./event-batches.js";
@@ -3491,6 +3492,17 @@ async function cloudInit(
     if (plan === null) {
       view.start("plan");
       const evidence = scanRepoEvidence(dir);
+      const evidenceFile = writePlanEvidence(dir, {
+        evidence,
+        journeyComplete: journey.completeBrief ?? journey.brief,
+      });
+      options.trace?.event("plan_evidence_written", {
+        path: path.join(dir, evidenceFile),
+        filesScanned: evidence.filesScanned,
+        routes: evidence.routes.length,
+        existingCalls: evidence.existingCalls.length,
+        surfaces: evidence.surfaces.length,
+      });
       const policy = resolvePolicy(dir);
       const signals: PolicySignals = {
         hasExistingInstrumentation: detection.providers.length > 0,
@@ -3540,6 +3552,7 @@ async function cloudInit(
           planFile: PLAN_FILE,
           existing: detection,
           evidence,
+          evidenceFile,
           playbook,
           requiredConcepts,
           ...(requirementsHash ? { requirementsHash } : {}),

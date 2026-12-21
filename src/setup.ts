@@ -36,6 +36,7 @@ import {
   type PlanRequirementsPayload,
 } from "./plan-requirements.js";
 import { scanRepoEvidence, type RepoEvidence } from "./repo-scan.js";
+import { writePlanEvidence } from "./plan-evidence.js";
 import { readJourney, summarizeJourney, type JourneyRead } from "./rhumb.js";
 import { findProject, type ProjectMatch, type WhoAmI } from "./session.js";
 import { LoggedError, beginRun, toolLog, type RunReporter } from "./tui.js";
@@ -279,6 +280,17 @@ export async function prepareSetup(input: {
   let plan: InstrumentationPlan;
   try {
     const evidence = scanRepoEvidence(dir);
+    const evidenceFile = writePlanEvidence(dir, {
+      evidence,
+      journeyComplete: journey.completeBrief ?? journey.brief,
+    });
+    input.trace?.event("plan_evidence_written", {
+      path: path.join(dir, evidenceFile),
+      filesScanned: evidence.filesScanned,
+      routes: evidence.routes.length,
+      existingCalls: evidence.existingCalls.length,
+      surfaces: evidence.surfaces.length,
+    });
     const policy = resolvePolicy(dir);
     const journeyAvailable = journeyMapAvailable(journey.document);
     const sourceReadable =
@@ -317,6 +329,7 @@ export async function prepareSetup(input: {
       journey: journey.brief,
       planFile: PLAN_FILE,
       evidence,
+      evidenceFile,
       playbook: playbookText(policy, decision.playbook),
       requiredConcepts,
       ...(requirements ? { requirementsHash: requirements.requirements_hash } : {}),
@@ -588,7 +601,12 @@ async function loadStoredJourney(client: HelixClient, projectId: string): Promis
   if (!body || typeof body !== "object") return null;
   const document = (body as { document?: unknown }).document;
   if (!document || typeof document !== "object") return null;
-  return { document, brief: summarizeJourney(JSON.stringify(document)) };
+  const encoded = JSON.stringify(document);
+  return {
+    document,
+    brief: summarizeJourney(encoded),
+    completeBrief: summarizeJourney(encoded, { complete: true }),
+  };
 }
 
 async function draftPlan(input: {

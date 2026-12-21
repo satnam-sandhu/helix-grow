@@ -29,6 +29,8 @@ type JourneyProject = {
 export type JourneyRead = {
   document: unknown;
   brief: string;
+  /** Same map with no omitted ends, paths, gaps, or projects. */
+  completeBrief?: string;
 };
 
 function rhumbBinDir(venv: string): string {
@@ -280,7 +282,9 @@ export async function readJourney(input: {
     return missed(result.stderr, result.stdout);
   }
   try {
-    return { document: JSON.parse(stdout), brief: summarizeJourney(stdout) };
+    const document = JSON.parse(stdout);
+    const brief = summarizeJourney(stdout);
+    return { document, brief, completeBrief: summarizeJourney(stdout, { complete: true }) };
   } catch {
     return missed(result.stderr, stdout);
   }
@@ -288,15 +292,17 @@ export async function readJourney(input: {
 
 function missed(stderr: string | undefined, stdout: string | undefined): JourneyRead {
   const detail = lastLine(stderr) || lastLine(stdout);
+  const brief = [
+    "Rhumb did not return a journey map.",
+    detail ? `Rhumb said: ${detail}` : "",
+    "Read the source and name the user actions that reach the aha moment.",
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
   return {
     document: { projects: [] },
-    brief: [
-      "Rhumb did not return a journey map.",
-      detail ? `Rhumb said: ${detail}` : "",
-      "Read the source and name the user actions that reach the aha moment.",
-    ]
-      .filter((line) => line.length > 0)
-      .join("\n"),
+    brief,
+    completeBrief: brief,
   };
 }
 
@@ -310,7 +316,11 @@ function lastLine(text: string | undefined): string {
   return line.length > 240 ? `${line.slice(0, 240)}…` : line;
 }
 
-export function summarizeJourney(stdout: string): string {
+export function summarizeJourney(
+  stdout: string,
+  options: { complete?: boolean } = {},
+): string {
+  const complete = options.complete === true;
   let payload: unknown;
   try {
     payload = JSON.parse(stdout);
@@ -327,26 +337,28 @@ export function summarizeJourney(stdout: string): string {
   }
   const lines = [
     "Rhumb journey map. Each bullet is one end and the journeys that reach it.",
-    "Use these routes. They are already known, so do not re-read those files just to rediscover the path.",
-    "The map can be incomplete. Read the source for journeys it does not contain, especially the aha moment.",
+    "Use these routes as the path map. Read only the files needed to confirm event hints or resolve a listed gap.",
+    "The map can be incomplete. Check the complete deterministic evidence for journeys it does not contain, especially the aha moment.",
     "A gap is unresolved, so do not treat it as a path. Read the file it names.",
     "The same map is the input for experiment placement later.",
   ];
-  const shown = projects.slice(0, MAX_PROJECTS);
+  const shown = complete ? projects : projects.slice(0, MAX_PROJECTS);
   for (const project of shown) {
     const root = project.root && project.root.length > 0 ? project.root : ".";
     const framework = project.framework && project.framework.length > 0 ? project.framework : "unknown";
     lines.push(`Project ${root} (${framework}).`);
     const ends = Object.entries(project.ends ?? {});
-    for (const [end, paths] of ends.slice(0, MAX_ENDS)) {
-      const rendered = pathLists(paths)
-        .slice(0, MAX_PATHS)
+    const shownEnds = complete ? ends : ends.slice(0, MAX_ENDS);
+    for (const [end, paths] of shownEnds) {
+      const lists = pathLists(paths);
+      const rendered = (complete ? lists : lists.slice(0, MAX_PATHS))
         .map((steps) => steps.join(" -> "))
         .join(" | ");
       lines.push(`- ${end}: ${rendered.length > 0 ? rendered : "no inbound path"}`);
     }
-    if (ends.length > MAX_ENDS) lines.push("Further ends were omitted.");
-    const gaps = Array.isArray(project.gaps) ? project.gaps.slice(0, MAX_GAPS) : [];
+    if (!complete && ends.length > MAX_ENDS) lines.push("Further ends were omitted.");
+    const allGaps = Array.isArray(project.gaps) ? project.gaps : [];
+    const gaps = complete ? allGaps : allGaps.slice(0, MAX_GAPS);
     for (const gap of gaps) {
       const where =
         gap.source_file && typeof gap.source_line === "number"
@@ -355,7 +367,7 @@ export function summarizeJourney(stdout: string): string {
       if (gap.message) lines.push(`Gap: ${where}${gap.message}`);
     }
   }
-  if (projects.length > MAX_PROJECTS) lines.push("Further projects were omitted.");
+  if (!complete && projects.length > MAX_PROJECTS) lines.push("Further projects were omitted.");
   return lines.join("\n");
 }
 

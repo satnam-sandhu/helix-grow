@@ -222,4 +222,41 @@ test("scans deterministically and formats compact evidence", () => {
   assert.match(text, /src\/analytics\.ts:1 trackEvent upload_started/);
   assert.match(text, /Candidate surfaces:/);
   assert.match(text, /src\/app\/dashboard\/page\.tsx:2 catch \[\/dashboard\]/);
+
+  const summary = formatRepoEvidence(first, { summary: true });
+  assert.match(summary, /Files scanned: 2/);
+  assert.match(summary, /Routes: 1/);
+  assert.match(summary, /Existing tracking calls: 2/);
+  assert.match(summary, /Candidate surfaces: 4/);
+  assert.doesNotMatch(summary, /src\/analytics/);
+});
+
+test("complete evidence formatting does not truncate routes or candidate surfaces", () => {
+  const routes = Array.from({ length: 80 }, (_, index) => `/route-${index}`);
+  const surfaces = Array.from({ length: 80 }, (_, index) => ({
+    kind: "catch",
+    file: `src/file-${index}.ts`,
+    line: index + 1,
+    hint: "catch (error) {}",
+  }));
+  const evidence = {
+    filesScanned: 80,
+    existingCalls: Array.from({ length: 80 }, (_, index) => ({
+      name: `event_${index}`,
+      file: `src/file-${index}.ts`,
+      line: 1,
+      kind: "trackEvent",
+    })),
+    routes,
+    surfaces,
+  };
+  const compact = formatRepoEvidence(evidence);
+  assert.match(compact, /more surfaces/);
+  assert.doesNotMatch(compact, /src\/file-79\.ts:80 catch/);
+  assert.doesNotMatch(compact, /\/route-79/);
+  const complete = formatRepoEvidence(evidence, { complete: true });
+  assert.doesNotMatch(complete, /more surfaces/);
+  assert.match(complete, /src\/file-79\.ts:80 catch/);
+  assert.match(complete, /\/route-79/);
+  assert.match(complete, /event_79/);
 });

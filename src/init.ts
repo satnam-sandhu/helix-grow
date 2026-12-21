@@ -594,6 +594,21 @@ export async function launchOpenCode(input: {
       ...(outputTail ? { outputTail } : {}),
       ...(input.traceContext ?? {}),
     });
+    const transport = transportErrors(result);
+    if (transport) {
+      trace?.event("agent_transport_errors", {
+        agent: "opencode",
+        label,
+        stage: input.stage ?? "plan",
+        model: input.model,
+        sessionId: input.sessionId ?? null,
+        exitCode: result.code,
+        count: transport.count,
+        patterns: transport.patterns,
+        ...(outputTail ? { outputTail } : {}),
+        ...(input.traceContext ?? {}),
+      });
+    }
     return result;
   } catch (err) {
     trace?.event("agent_crashed", {
@@ -619,6 +634,23 @@ function toolResultTail(result: SpawnResult): string | undefined {
     .trim();
   if (!text) return undefined;
   return text.length > 1200 ? text.slice(-1200) : text;
+}
+
+function transportErrors(
+  result: SpawnResult,
+): { count: number; patterns: string[] } | null {
+  const text = [result.stderr, result.stdout]
+    .filter((part): part is string => typeof part === "string" && part.length > 0)
+    .join("\n");
+  if (!text) return null;
+  const pattern =
+    /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|socket connection was closed|Connection lost while reading|provider\.transport/gi;
+  const matches = text.match(pattern) ?? [];
+  if (matches.length === 0) return null;
+  return {
+    count: matches.length,
+    patterns: [...new Set(matches.map((item) => item.toLowerCase()))],
+  };
 }
 
 function objectField(value: unknown): Record<string, unknown> {

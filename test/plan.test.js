@@ -649,6 +649,55 @@ test("planRevisionBrief lists the concrete errors and asks for the full JSON pla
   assert.match(prompt, /Write only \.helix\/grow-plan\.json/);
 });
 
+test("planBrief avoids a fixed event quota and points at complete evidence", () => {
+  const prompt = planBrief({
+    mode: "instrument",
+    scope: "full",
+    answers: { aha_moment: "sees the chat answer" },
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+    evidence: {
+      filesScanned: 938,
+      existingCalls: [{ name: "upload_started", file: "src/upload.ts", line: 4, kind: "track" }],
+      routes: ["/", "/chat"],
+      surfaces: [{ kind: "catch", file: "src/upload.ts", line: 9, hint: "catch (error) {" }],
+    },
+    evidenceFile: ".helix/grow-evidence.md",
+    requiredConcepts: [
+      {
+        concept: "visit",
+        name: "Visit",
+        description: "A visit.",
+        synonyms: ["visit", "pageview", "landing_visits"],
+      },
+    ],
+  });
+  assert.doesNotMatch(prompt, /40–100|40-100|typically 40/);
+  assert.match(prompt, /there is no fixed event quota/);
+  assert.match(prompt, /Complete deterministic evidence is saved at \.helix\/grow-evidence\.md/);
+  assert.match(prompt, /Do not re-read your plan/);
+  assert.match(prompt, /do not emit a separate failure event for every catch block/);
+  assert.match(prompt, /Prefer these relevant canonical concept ids: visit, activation/);
+  assert.match(prompt, /consult the full canonical concept list in \.helix\/grow-evidence\.md/);
+  assert.doesNotMatch(prompt, /"synonyms"/);
+  assert.doesNotMatch(prompt, /abandoned_carts_messaged/);
+  assert.doesNotMatch(prompt, /src\/upload\.ts:9 catch/);
+});
+
+test("planBrief reconciles outcome tracking with focused core journeys", () => {
+  const prompt = planBrief({
+    mode: "migrate",
+    scope: "full",
+    answers: {},
+    journey: "Rhumb journey map.",
+    planFile: ".helix/grow-plan.json",
+    existing: { providers: [{ id: "posthog", name: "PostHog", evidence: ["posthog.capture"] }], cauldron: false },
+  });
+  assert.match(prompt, /Plan outcome and error tracking for every user action or surface that can fail within the focused core journeys/);
+  assert.match(prompt, /at most one terminal failure event per distinct error outcome/);
+  assert.match(prompt, /The events array is the core-journey plan, not an inventory of every existing call/);
+});
+
 test("planBrief asks for optional event outcome and source hints", () => {
   const prompt = planBrief({
     mode: "instrument",

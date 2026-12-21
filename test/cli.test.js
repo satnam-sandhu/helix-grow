@@ -1699,7 +1699,11 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
       if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
       if (command === "opencode" && planPrompt(args)) {
         writeDraft(options.cwd);
-        return { code: 0, stdout: "plan log hx_run_testtoken env-secret-token-value\n", stderr: "" };
+        return {
+          code: 0,
+          stdout: "plan log hx_run_testtoken env-secret-token-value\nprovider.transport ECONNRESET\n",
+          stderr: "",
+        };
       }
       if (command === "opencode") {
         return { code: 0, stdout: "track stdout line\n", stderr: "track stderr line\n" };
@@ -1725,9 +1729,11 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
     "steps_planned",
     "step_started",
     "step_done",
+    "plan_evidence_written",
     "gateway_token_minted",
     "agent_started",
     "agent_finished",
+    "agent_transport_errors",
     "track_started",
     "batch_started",
     "validation_completed",
@@ -1738,6 +1744,18 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
   ]) {
     assert.equal(names.has(expected), true, `missing trace event ${expected}`);
   }
+  const planEvidence = events.find((event) => event.event === "plan_evidence_written");
+  assert.ok(planEvidence);
+  assert.ok(fs.existsSync(planEvidence.path));
+  const transport = events.find((event) => event.event === "agent_transport_errors");
+  assert.ok(transport);
+  assert.equal(transport.count >= 1, true);
+  assert.equal(transport.patterns.includes("econnreset"), true);
+  const planAgent = events.find(
+    (event) => event.event === "agent_started" && event.stage === "plan",
+  );
+  assert.ok(planAgent);
+  assert.match(fs.readFileSync(planAgent.promptPath, "utf8"), /grow-evidence\.md/);
   const trackAgent = events.find(
     (event) => event.event === "agent_started" && event.stage === "track",
   );
@@ -4689,7 +4707,17 @@ test("init passes repository evidence and selected playbook into the plan prompt
   assert.equal(code, 0, io.out.join("") + io.err.join(""));
   assert.match(planPromptText, /Repository evidence \(deterministic scan\)/);
   assert.match(planPromptText, /Selected playbook: Instrumentation/);
-  assert.match(planPromptText, /src\/upload\.ts:2 trackEvent upload_started/);
+  assert.match(planPromptText, /Complete deterministic evidence is saved at \.helix\/grow-evidence\.md/);
+  assert.match(planPromptText, /Files scanned: 1/);
+  assert.match(planPromptText, /Existing tracking calls: 1/);
+  assert.doesNotMatch(planPromptText, /src\/upload\.ts:2 trackEvent upload_started/);
+  const evidenceText = fs.readFileSync(
+    path.join(root, ".helix/grow-evidence.md"),
+    "utf8",
+  );
+  assert.match(evidenceText, /src\/upload\.ts:2 trackEvent upload_started/);
+  assert.match(evidenceText, /Candidate surfaces/);
+  assert.match(evidenceText, /Canonical semantic concept ids/);
   const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
   assert.equal(saved.planVersion, 2);
   assert.deepEqual(saved.policy, { name: "default", version: 1 });

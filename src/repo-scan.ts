@@ -60,10 +60,10 @@ const SKIP_DIRS = new Set([
 
 const MAX_FILES = 3000;
 const MAX_BYTES = 400_000;
-const MAX_CALLS = 300;
-const MAX_ROUTES = 200;
-const MAX_SURFACES = 200;
-const MAX_SURFACE_CANDIDATES = 1000;
+const MAX_CALLS = 2000;
+const MAX_ROUTES = 500;
+const MAX_SURFACES = 5000;
+const MAX_SURFACE_CANDIDATES = 10000;
 const MAX_HINT_CHARS = 200;
 const MAX_FORMAT_CHARS = 20000;
 
@@ -194,44 +194,75 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
   };
 }
 
-export function formatRepoEvidence(evidence: RepoEvidence): string {
+export type RepoEvidenceFormatOptions = {
+  /** Include every route, existing call, and candidate surface (no truncation). */
+  complete?: boolean;
+  /** Compact counts only, for the prompt when full evidence lives in a file. */
+  summary?: boolean;
+};
+
+export function formatRepoEvidence(
+  evidence: RepoEvidence,
+  options: RepoEvidenceFormatOptions = {},
+): string {
+  const complete = options.complete === true;
+  const uniqueCalls: RepoCall[] = [];
+  const seenCalls = new Set<string>();
+  for (const call of evidence.existingCalls) {
+    if (seenCalls.has(call.name)) continue;
+    seenCalls.add(call.name);
+    uniqueCalls.push(call);
+  }
+  if (options.summary === true) {
+    return [
+      `Files scanned: ${evidence.filesScanned}`,
+      `Routes: ${evidence.routes.length}`,
+      `Existing tracking calls: ${evidence.existingCalls.length} (${uniqueCalls.length} unique event names)`,
+      `Candidate surfaces: ${evidence.surfaces.length}`,
+    ].join("\n");
+  }
   const lines: string[] = [`Files scanned: ${evidence.filesScanned}`];
   if (evidence.routes.length > 0) {
-    lines.push(`Routes: ${evidence.routes.slice(0, 60).join(", ")}`);
-    if (evidence.routes.length > 60) {
-      lines.push(`Routes truncated: ${evidence.routes.length - 60} more`);
+    if (complete) {
+      lines.push(`Routes (${evidence.routes.length}): ${evidence.routes.join(", ")}`);
+    } else {
+      lines.push(`Routes: ${evidence.routes.slice(0, 60).join(", ")}`);
+      if (evidence.routes.length > 60) {
+        lines.push(`Routes truncated: ${evidence.routes.length - 60} more`);
+      }
     }
   }
   if (evidence.existingCalls.length > 0) {
-    lines.push("Existing tracking calls:");
-    const seen = new Set<string>();
-    const unique: RepoCall[] = [];
-    for (const call of evidence.existingCalls) {
-      if (seen.has(call.name)) continue;
-      seen.add(call.name);
-      unique.push(call);
-    }
-    for (const call of unique.slice(0, 260)) {
+    lines.push(
+      complete
+        ? `Existing tracking calls (${uniqueCalls.length} unique event names):`
+        : "Existing tracking calls:",
+    );
+    const shownCalls = complete ? uniqueCalls : uniqueCalls.slice(0, 260);
+    for (const call of shownCalls) {
       lines.push(`- ${call.file}:${call.line} ${call.kind} ${call.name}`);
     }
-    if (unique.length > 260) {
-      lines.push(`- ... ${unique.length - 260} more events`);
+    if (!complete && uniqueCalls.length > 260) {
+      lines.push(`- ... ${uniqueCalls.length - 260} more events`);
     }
   } else {
     lines.push("Existing tracking calls: none found");
   }
   if (evidence.surfaces.length > 0) {
-    lines.push("Candidate surfaces:");
-    for (const surface of evidence.surfaces.slice(0, 60)) {
+    lines.push(
+      complete ? `Candidate surfaces (${evidence.surfaces.length}):` : "Candidate surfaces:",
+    );
+    const shownSurfaces = complete ? evidence.surfaces : evidence.surfaces.slice(0, 60);
+    for (const surface of shownSurfaces) {
       const route = surface.route ? ` [${surface.route}]` : "";
       lines.push(`- ${surface.file}:${surface.line} ${surface.kind}${route}: ${surface.hint}`);
     }
-    if (evidence.surfaces.length > 60) {
+    if (!complete && evidence.surfaces.length > 60) {
       lines.push(`- ... ${evidence.surfaces.length - 60} more surfaces`);
     }
   }
   let text = lines.join("\n");
-  if (text.length > MAX_FORMAT_CHARS) {
+  if (!complete && text.length > MAX_FORMAT_CHARS) {
     text = `${text.slice(0, MAX_FORMAT_CHARS - 1).trimEnd()}…`;
   }
   return text;

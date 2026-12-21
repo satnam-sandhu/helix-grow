@@ -2,13 +2,73 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { formatRepoEvidence, type RepoEvidence } from "./repo-scan.js";
+import {
+  formatRepoEvidence,
+  type RepoEvidence,
+} from "./repo-scan.js";
 import {
   canonicalSemanticConcept,
   isSemanticEntityType,
   SEMANTIC_CONCEPT_IDS,
   SEMANTIC_ENTITY_TYPES,
 } from "./semantic-ontology.js";
+
+/** Small canonical concept shortlist shown in the prompt; full list lives in evidence file. */
+const PROMPT_CONCEPT_SHORTLIST = [
+  "activation",
+  "signup",
+  "visit",
+  "pageview",
+  "session",
+  "onboarding_completed",
+  "users_completing_onboarding",
+  "install",
+  "integration_working",
+  "first_successful_call",
+  "first_sale",
+  "first_purchase",
+  "first_payment",
+  "invite_accepted",
+  "invites_sent",
+  "checkout",
+  "purchase",
+  "order",
+  "payment",
+  "subscription",
+  "trial_start",
+  "free_trials",
+  "revenue",
+  "content_started",
+  "content_finished",
+  "open",
+] as const;
+
+function promptConceptIds(required?: PlanRequirement[]): string[] {
+  const known = new Set(SEMANTIC_CONCEPT_IDS);
+  const ids: string[] = [];
+  const add = (concept: string) => {
+    const text = concept.trim();
+    if (!text || !known.has(text) || ids.includes(text)) return;
+    ids.push(text);
+  };
+  for (const requirement of required ?? []) add(requirement.concept);
+  for (const concept of PROMPT_CONCEPT_SHORTLIST) add(concept);
+  return ids;
+}
+
+function promptRequirements(required: readonly PlanRequirement[]): Record<string, unknown>[] {
+  return required.map((requirement) => ({
+    concept: requirement.concept,
+    ...(requirement.name ? { name: requirement.name } : {}),
+    ...(requirement.description ? { description: requirement.description } : {}),
+    ...(requirement.kind ? { kind: requirement.kind } : {}),
+    ...(requirement.entity_type ? { entity_type: requirement.entity_type } : {}),
+    ...(requirement.mapping_kind ? { mapping_kind: requirement.mapping_kind } : {}),
+    ...(requirement.needed_by && requirement.needed_by.length > 0
+      ? { needed_by: requirement.needed_by }
+      : {}),
+  }));
+}
 
 export const PLAN_FILE = ".helix/grow-plan.json";
 
@@ -193,6 +253,8 @@ export type PlanBriefInput = {
   planFile: string;
   existing?: ExistingInstrumentation;
   evidence?: RepoEvidence | string;
+  /** Repo-relative path to the complete deterministic evidence file, when written. */
+  evidenceFile?: string;
   playbook?: string;
   requiredConcepts?: PlanRequirement[];
   requirementsHash?: string;
@@ -225,16 +287,17 @@ export function planBrief(input: PlanBriefInput): string {
           "A journey is one inbound path to an end.",
           "Name every journey in the map, and every journey in the source that the map missed. Cover every step on those paths.",
           "Include journeys after the aha moment, such as monitoring and configuration.",
-          "Focus the event list on the core journeys from the Product DNA and map and on failure/outcome tracking for their surfaces. Do not enumerate every minor settings, CRUD, or admin UI action; plan a focused set (typically 40–100 events) unless the Product DNA explicitly requires broader coverage.",
+          "Plan the events the core journeys need; there is no fixed event quota, and do not enumerate every minor settings, CRUD, or admin UI action.",
+          "Focus the event list on the core journeys from the Product DNA and map. Expand into outcome events only for actions that are in that focused core set; do not add extra minor surfaces just to give every catch block an event.",
         ];
   const outcomes =
     input.mode === "funnels-only"
       ? []
       : [
-          "Plan outcome and error tracking for every user action or surface that can fail, not only happy paths. For each such action plan a matched attempt event (before it starts, or reuse the existing entry event when the action starts there), a terminal success event (reuse the existing product event when one exists), and a terminal failure event for each error path.",
+          "Plan outcome and error tracking for every user action or surface that can fail within the focused core journeys, not only happy paths. For each core action plan a matched attempt event (before it starts, or reuse the existing entry event when the action starts there), a terminal success event (reuse the existing product event when one exists), and at most one terminal failure event per distinct error outcome (usually one failure event for the action; do not emit a separate failure event for every catch block).",
           "Name failure and attempt events specifically after the action and surface, for example upload_started and upload_failed while reusing an existing upload_completed as the success event. Never use a generic error or failure event name shared by unrelated surfaces.",
           'Give every attempt, success, and failure event for the same action the same optional "action" key (an identifier such as "upload" or "auth_oauth_start"). This keeps them paired even when an existing success event has a different name, for example auth_oauth_start_attempted/auth_oauth_start_failed pairing with existing auth_configured under action "auth_oauth_start".',
-          "Treat failure paths in the source as first-class events: thrown errors and catch blocks, promise rejections, validation failures, timeouts, provider or upstream errors, retry exhaustion, and user-visible failures. Add a failure event where the code can fail but nothing tracks that outcome.",
+          "Treat failure paths in the source as evidence for failure outcomes on the focused core actions: thrown errors and catch blocks, promise rejections, validation failures, timeouts, provider or upstream errors, retry exhaustion, and user-visible failures. Add a failure event where a focused core action can fail but nothing tracks that outcome.",
           "Failure and attempt events stay in the events list even when they are not funnel steps; do not force failure or attempt events into a funnel unless they are actual steps in the user journey. In each failure event's why, say what failed and which attempt and success event it pairs with.",
           "Keep the success event and the failure event correlated to the same action with shared properties when you instrument them (action_id or request_id, surface, step when multi-step, error_type or error_code on failure).",
         ];
@@ -248,6 +311,7 @@ export function planBrief(input: PlanBriefInput): string {
           "Fill gaps: where a journey has no existing event, add a Cauldron event for it.",
           'Include "migration":{"providers":["posthog"],"notes":["..."],"gaps":["..."],"eventMap":[{"from":"old call","to":"cauldron call"}]} in the JSON.',
           "events name the Cauldron track call for a route and why a user reaches it.",
+          "The events array is the core-journey plan, not an inventory of every existing call. Put additional existing calls outside the core journeys in migration.eventMap and migration.notes instead of padding events with every settings, CRUD, or admin call.",
         ]
       : input.mode === "funnels-only"
         ? [
@@ -261,8 +325,14 @@ export function planBrief(input: PlanBriefInput): string {
     typeof input.evidence === "string"
       ? input.evidence.trim()
       : input.evidence
-        ? formatRepoEvidence(input.evidence)
+        ? formatRepoEvidence(input.evidence, {
+            summary: Boolean(input.evidenceFile),
+          })
         : "";
+  const conceptIds = promptConceptIds(input.requiredConcepts);
+  const evidenceFileLine = input.evidenceFile
+    ? `Complete deterministic evidence is saved at ${input.evidenceFile}. Use it as the lookup index (grep or read the relevant sections); it has the full Rhumb map (no omitted ends), all existing tracking calls, all candidate surfaces, and the full canonical concept list. Use it for routes, event hints, and exact line numbers. Do not re-scan or re-read files just to rediscover routes; read a source file only to confirm a specific surface hint or resolve a listed gap, and never read the same file repeatedly.`
+    : "";
   const playbookLine =
     typeof input.playbook === "string" && input.playbook.trim().length > 0
       ? `Selected playbook: ${input.playbook.trim()}. Follow this playbook's scope and rules exactly.`
@@ -274,15 +344,16 @@ export function planBrief(input: PlanBriefInput): string {
     "Do not edit application source, package.json, lockfiles, or env files.",
     `Write only ${input.planFile}.`,
     'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"...","outcome":"success","action":"snake_action","concept":"activation","entityType":"user","hints":[{"file":"src/path.ts","line":12,"surface":"..."}]}],"funnels":[{"bucket":"activation","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry","concept":"signup"},{"event":"snake_name","label":"...","role":"connecting"},{"event":"snake_name","label":"...","role":"aha","concept":"activation"}]}],"propertyConcepts":[{"event":"invoice_paid","property":"amount","concept":"revenue","unit":"USD"}],"identityMap":[{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"canonical ClickHouse person_id"}]}',
-    'Each event may include optional "outcome" (attempt, success, failure, or neutral), "action" (shared by all outcome events for one action), and "hints" ([{"file":"...","line":12,"surface":"..."}]) grounded in the deterministic repository evidence below. Do not invent files, lines, or surfaces.',
-    `Attach an optional "concept" to each event and funnel step when it matches a canonical concept. Use only exact concept ids from this ontology list: ${SEMANTIC_CONCEPT_IDS.join(", ")}. Never invent a concept id.`,
+    'Each event may include optional "outcome" (attempt, success, failure, or neutral), "action" (shared by all outcome events for one action), and "hints" ([{"file":"...","line":12,"surface":"..."}]) grounded in the deterministic repository evidence. Do not invent files, lines, or surfaces.',
+    ...(evidenceFileLine ? [evidenceFileLine] : []),
+    `Attach an optional "concept" to each event and funnel step when it matches a canonical concept. Prefer these relevant canonical concept ids: ${conceptIds.join(", ")}.${input.evidenceFile ? ` If none fits, consult the full canonical concept list in ${input.evidenceFile}.` : ""} Never invent a concept id.`,
     `Set optional "entityType" on events only when grounded in the repository, using only these canonical entity types: ${SEMANTIC_ENTITY_TYPES.join(", ")}.`,
     'When the repository exposes important measured properties or identity fields, include optional "propertyConcepts" ([{"event":"...","property":"amount","concept":"revenue","unit":"USD"}]) and "identityMap" ([{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"..."}]). Use a short field identifier (at most 64 characters, e.g. "person_id"), not a description, for sourceField and targetField. Omit any map not grounded in the repository.',
     "ahaEnds are the routes that deliver the aha moment's value events. The aha moment may be a loop of several value events; name every such route, not just one. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
     ...mode,
     ...outcomes,
-    "The Rhumb map is a head start. Cover every route it lists so you do not re-read those files.",
-    "Also read the source for journeys the map does not contain, including journeys after the aha moment.",
+    "The Rhumb map is a head start. Use the complete map and evidence file to cover its routes without re-reading every route file.",
+    "Review the complete evidence for journeys the map does not contain, including journeys after the aha moment; inspect source only where the evidence lacks a specific surface or hint.",
     "When the map is empty or Rhumb failed, read the source and name the real user actions.",
     ...scope,
     "Identify the value events first: the events that deliver the product's core value on their own, independent of other steps. A value event is the terminal step (role aha) of a funnel. Build each funnel outward from a value event, attaching the inbound path from the journey map as entry and connecting steps.",
@@ -301,9 +372,10 @@ export function planBrief(input: PlanBriefInput): string {
           "Required KPI concepts",
           "Every concept below is required by tracked KPIs. For each one, either attach its concept id to the planned (or existing, in funnels-only) event that directly implements it in source and cite hints, OR add {\"concept\":\"<id>\",\"reason\":\"no_supporting_event\"} to unmappedConcepts. Do not map an unrelated event to satisfy a concept; leaving it unmapped is valid.",
           "Every required concept must appear either on an event or in unmappedConcepts. Existing trackPageView helper calls emit `$pageview`; map visit concepts to `$pageview` when that event is present instead of inventing a new event.",
-          JSON.stringify(input.requiredConcepts, null, 2),
+          JSON.stringify(promptRequirements(input.requiredConcepts), null, 2),
         ]
       : []),
+    "Write the plan once, then stop. Do not re-read your plan, re-read source files, or manually self-validate JSON syntax or schema; deterministic CLI validation and the critic run after this step, and a separate revision pass sends you exact errors if anything fails.",
     "",
     "Product DNA",
     dna.length > 0 ? dna : "(no answers)",

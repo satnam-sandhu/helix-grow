@@ -135,6 +135,28 @@ test("a journey map names the end route and keeps gaps unresolved", () => {
   assert.match(text, /experiment placement later/);
 });
 
+test("complete journey summary keeps every end and gap", () => {
+  const ends = {};
+  for (let index = 0; index < 20; index += 1) {
+    ends[`/end-${index}`] = [["/", `/end-${index}`]];
+  }
+  const gaps = Array.from({ length: 15 }, (_, index) => ({
+    message: `gap ${index}`,
+    source_file: `app/file-${index}.tsx`,
+    source_line: index + 1,
+  }));
+  const payload = JSON.stringify({
+    projects: [{ framework: "next", root: ".", ends, gaps }],
+  });
+  const compact = summarizeJourney(payload);
+  assert.match(compact, /Further ends were omitted/);
+  assert.doesNotMatch(compact, /\/end-19/);
+  const complete = summarizeJourney(payload, { complete: true });
+  assert.doesNotMatch(complete, /Further ends were omitted/);
+  assert.match(complete, /\/end-19/);
+  assert.match(complete, /gap 14/);
+});
+
 test("a rhumb failure still asks for a plan from source", async () => {
   const read = await readJourney({
     cwd: "/tmp",
