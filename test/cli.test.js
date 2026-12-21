@@ -4628,6 +4628,207 @@ test("init --cloud reuses the existing branch when there is nothing new to commi
   );
 });
 
+function deterministicCloudPlan() {
+  return {
+    approved: true,
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "pro",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Instrument signup and workspace creation deterministically.",
+    events: [
+      {
+        name: "signup",
+        route: "/signup",
+        journey: "/ -> /signup",
+        why: "Sign up.",
+        origin: "existing",
+      },
+      {
+        name: "workspace_created",
+        route: "/workspace",
+        journey: "/ -> /workspace",
+        why: "Workspace created.",
+        origin: "existing",
+      },
+    ],
+    funnels: [
+      {
+        funnel_id: "activation_main",
+        bucket: "activation",
+        label: "Signup to workspace",
+        steps: [
+          { event: "signup", label: "Signup", role: "entry" },
+          { event: "workspace_created", label: "Workspace", role: "aha" },
+        ],
+      },
+    ],
+    funnelGaps: [
+      { bucket: "acquisition", reason: "No acquisition funnel." },
+      { bucket: "monetization", reason: "No revenue event." },
+    ],
+    planVersion: 3,
+    implementation: {
+      strategy: "insert_only",
+      edits: [
+        {
+          id: "workspace-edit",
+          event: "workspace_created",
+          file: "src/auth.ts",
+          lineHint: 2,
+          anchor: "resetAuthRace();",
+          op: "insert_after",
+          text: "trackEvent('workspace_created', {});",
+          kind: "migration",
+        },
+      ],
+    },
+    critic: { score: 9, passed: true, findings: [] },
+    policy: { name: "default", version: 1 },
+    route: {
+      signals: { sourceReadable: true, hasExistingInstrumentation: false },
+      playbook: "instrumentation",
+      ruleId: "instrument-new",
+    },
+  };
+}
+
+function seedDeterministicCloudRepo(root) {
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "src", "auth.ts"),
+    "export function login() {\n  trackEvent('signup', {});\n  resetAuthRace();\n}\n",
+  );
+}
+
+test("init --cloud --plan-only keeps the v3 deterministic execution contract in result.json", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-cloud-plan-contract-"));
+  seedDeterministicCloudRepo(root);
+  const resultFile = path.join(root, "result.json");
+  const git = withGit(async (command) => {
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      throw new Error("preloaded plan must not invoke opencode");
+    }
+    return { code: 0, stdout: "" };
+  });
+  const io = capture();
+  const code = await run(
+    ["init", "--cloud", "--plan-only", "--install-dir", root, "--json"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_PROJECT_NAME: "Nitro Stack",
+        HELIX_PLAN_TIER: "pro",
+        HELIX_GATEWAY_TOKEN: "hx_run_init",
+        HELIX_CAULDRON_KEY: "hx_live_testkey",
+        HELIX_CAULDRON_INGEST_URL: "http://ingest.test",
+        HELIX_PRODUCT_DNA: JSON.stringify({
+          complete: true,
+          answers: { product_name: "Nitro" },
+        }),
+        HELIX_PLAN_JSON: JSON.stringify(deterministicCloudPlan()),
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_init",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: [],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) =>
+        name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    },
+  );
+
+  assert.equal(code, 0, io.err.join(""));
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.plan.planVersion, 3);
+  assert.equal(result.plan.implementation.edits[0].id, "workspace-edit");
+  assert.equal(result.plan.funnelGaps.length, 2);
+  assert.deepEqual(result.plan.events.map((event) => event.name), [
+    "signup",
+    "workspace_created",
+  ]);
+});
+
+test("init --cloud --apply runs deterministic v3 edits without OpenCode", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-cloud-apply-v3-"));
+  seedDeterministicCloudRepo(root);
+  const resultFile = path.join(root, "result.json");
+  let opencodeCalls = 0;
+  const git = withGit(async (command) => {
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      opencodeCalls += 1;
+      return { code: 0 };
+    }
+    return { code: 0, stdout: "" };
+  });
+  const io = capture();
+  const code = await run(
+    [
+      "init",
+      "--cloud",
+      "--apply",
+      "--install-dir",
+      root,
+      "--json",
+      "--branch",
+      "helix/instrumentation-test",
+    ],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_PROJECT_NAME: "Nitro Stack",
+        HELIX_PLAN_TIER: "pro",
+        HELIX_GATEWAY_TOKEN: "hx_run_init",
+        HELIX_CAULDRON_KEY: "hx_live_testkey",
+        HELIX_CAULDRON_INGEST_URL: "http://ingest.test",
+        HELIX_PRODUCT_DNA: JSON.stringify({
+          complete: true,
+          answers: { product_name: "Nitro" },
+        }),
+        HELIX_PLAN_JSON: JSON.stringify(deterministicCloudPlan()),
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_init",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: [],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) =>
+        name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    },
+  );
+
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "implemented");
+  assert.equal(opencodeCalls, 0);
+  assert.equal(result.track.ok, true);
+  assert.equal(result.track.batches, 0);
+  assert.equal(result.track.rounds, 0);
+  assert.equal(result.plan.planVersion, 3);
+  assert.equal(result.plan.implementation.edits[0].id, "workspace-edit");
+  assert.match(
+    fs.readFileSync(path.join(root, "src", "auth.ts"), "utf8"),
+    /trackEvent\('workspace_created', \{\}\);/,
+  );
+});
+
 test("init --cloud --plan-only reports the real plan error, not Unknown step track", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-cloud-plan-error-"));
   fs.writeFileSync(

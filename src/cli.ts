@@ -894,6 +894,7 @@ function cloudPlanUploadPlan(
   }));
   return {
     events: plan.events.map((event) => ({
+      ...event,
       name: event.name,
       ...(typeof event.concept === "string" && event.concept.trim().length > 0
         ? { concept: event.concept.trim() }
@@ -910,6 +911,12 @@ function cloudPlanUploadPlan(
     ...(plan.requirementsHash ? { requirements_hash: plan.requirementsHash } : {}),
     ...(propertyConcepts.length > 0 ? { properties: propertyConcepts } : {}),
     ...(identityMap.length > 0 ? { identity_map: identityMap } : {}),
+    ...(plan.funnelGaps !== undefined ? { funnelGaps: plan.funnelGaps } : {}),
+    ...(plan.migration !== undefined ? { migration: plan.migration } : {}),
+    ...(plan.implementation !== undefined
+      ? { implementation: plan.implementation }
+      : {}),
+    ...(plan.planVersion !== undefined ? { planVersion: plan.planVersion } : {}),
   };
 }
 
