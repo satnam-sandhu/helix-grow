@@ -141,7 +141,14 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
       const literal = callMatch[4];
       const identifier = callMatch[5];
       let name = literal ? literal.trim() : "";
-      if (!name && identifier) name = resolveConstant(identifier, constants) ?? "";
+      if (!name && identifier) {
+        // Only resolve module/object constants. Passing local parameters such as
+        // `capture(name, props)` must not turn a common variable name into a
+        // false event match.
+        if (identifier.includes(".") || /^[A-Z_$]/.test(identifier)) {
+          name = resolveConstant(identifier, constants) ?? "";
+        }
+      }
       if (base === "trackPageView") name = "$pageview";
       if (!name) continue;
       const line = lineNumberAt(lineStarts, callMatch.index);

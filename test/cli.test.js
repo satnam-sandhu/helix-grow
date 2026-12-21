@@ -3058,8 +3058,11 @@ test("init on a paid organization plans every journey and then instruments", asy
         writeDraft(options.cwd, {
           summary: "Every journey.",
           ahaEnds: ["/chat"],
-          events: [{ name: "saw_answer", route: "/chat", why: "The chat answer." }],
-          funnels: [sampleFunnel("saw_answer", "deploy", "activation", "Answer then deploy")],
+          events: [
+            { name: "saw_answer", route: "/chat", why: "The chat answer." },
+            { name: "deployment_completed", route: "/deploy", why: "The user deploys the project." },
+          ],
+          funnels: [sampleFunnel("saw_answer", "deployment_completed", "activation", "Answer then deploy")],
         });
         return { code: 0 };
       }
@@ -4735,7 +4738,7 @@ function strongPlanDraft() {
         ],
       },
       {
-        bucket: "activation",
+        bucket: "acquisition",
         label: "Open app to uploaded project",
         steps: [
           { event: "opened_app", label: "Open app", role: "entry" },
@@ -4821,7 +4824,7 @@ test("init passes repository evidence and selected playbook into the plan prompt
   assert.match(evidenceText, /Candidate surfaces/);
   assert.match(evidenceText, /Canonical semantic concept ids/);
   const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
-  assert.equal(saved.planVersion, 2);
+  assert.equal(saved.planVersion, 3);
   assert.deepEqual(saved.policy, { name: "default", version: 1 });
   assert.equal(saved.route.playbook, "instrumentation");
   assert.equal(saved.route.ruleId, "instrument-new");
@@ -5002,7 +5005,7 @@ test("init --plan-only passes a strong plan and writes only plan artifacts, keys
   assert.match(body.plan.summary, /upload outcomes/);
   assert.equal(body.plan.events.length, 5);
   assert.equal(body.plan.funnels.length, 2);
-  assert.deepEqual(body.plan.recommended_ahas, ["saw_answer", "upload_succeeded"]);
+  assert.deepEqual(body.plan.recommended_ahas, ["saw_answer"]);
   assert.equal(body.plan.route.playbook, "instrumentation");
   assert.equal(body.plan.critic.passed, true);
   assert.ok(body.plan.critic.score >= 8);
@@ -5087,10 +5090,10 @@ test("init --plan-only rejects a below-threshold plan with critic findings after
   const body = JSON.parse(io.out.join(""));
   assert.equal(body.ok, false);
   assert.match(body.error, /critic gate/);
-  assert.match(body.error, /No failure outcome events are planned/);
+  assert.match(body.error, /No events include source evidence hints/);
   assert.equal(prompts.length, 2);
   assert.match(prompts[1], /Revision pass 1 of 1/);
-  assert.match(prompts[1], /Critic: -2: No failure outcome events are planned\./);
+  assert.match(prompts[1], /Critic: -2: No events include source evidence hints\./);
   assert.equal(spawned.includes("npm"), false);
   assert.equal(fetchImpl.calls.some((href) => href.endsWith("/cauldron/stream")), false);
   assert.equal(fetchImpl.calls.some((href) => href.endsWith("/cauldron/keys")), false);

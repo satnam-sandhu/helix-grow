@@ -63,6 +63,9 @@ import { writePlanEvidence } from "./plan-evidence.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
 import { partitionPlanEvents } from "./event-batches.js";
+import { applyPlanEdits, verifyMigrationInventory } from "./edit-apply.js";
+import { buildExistingInventory } from "./plan-inventory.js";
+import { provisionCauldron, uploadFunnelsPlan, uploadJourney } from "./engine-sync.js";
 import { createPlanGuard } from "./plan-integrity.js";
 import {
   formatValidationFailure,
@@ -1490,6 +1493,137 @@ async function instrumentPlanEvents(input: {
   throw error;
 }
 
+async function applyDeterministicPlan(input: {
+  dir: string;
+  env: NodeJS.ProcessEnv;
+  plan: InstrumentationPlan;
+  spawnCommand: SpawnCommand;
+  appliedEdits?: string[];
+  trace?: RunTrace;
+  onApplied?: (ids: string[]) => void;
+  onTracked?: (names: string[]) => void;
+  onValidated?: (names: string[]) => void;
+}): Promise<TrackSummary> {
+  const trace = input.trace;
+  const implementation = input.plan.implementation;
+  if (!implementation) {
+    throw new LoggedError("The approved plan has no deterministic implementation.");
+  }
+  const limits = resolveTrackLimits(input.dir, input.env);
+  const startedAt = Date.now();
+  const plannedNames = orderPlanEvents(input.plan).map((event) => event.name);
+  trace?.event("track_started", {
+    planHash: input.plan.planHash ?? null,
+    mode: input.plan.mode,
+    deterministic: true,
+    strategy: implementation.strategy,
+    planned: plannedNames.length,
+    edits: implementation.edits.length,
+    batchValidationScripts: limits.batchValidationScripts,
+    finalValidationScripts: limits.finalValidationScripts,
+  });
+  const before = snapshotSourceFiles(input.dir);
+  const editResult = applyPlanEdits({
+    dir: input.dir,
+    implementation,
+    appliedEditIds: input.appliedEdits,
+    trace,
+    onApplied: (id) => input.onApplied?.([id]),
+  });
+  if (!editResult.ok) {
+    const message = `Deterministic edits failed: ${editResult.errors.join("; ")}`;
+    trace?.event("edit_failed", { errors: editResult.errors });
+    throw new LoggedError(message);
+  }
+  if (input.plan.migration?.inventory && input.plan.migration.inventory.length > 0) {
+    const parity = verifyMigrationInventory(input.dir, input.plan.migration.inventory);
+    trace?.event("migration_parity", {
+      ok: parity.ok,
+      existingEvents: parity.existingEvents,
+      missing: parity.missing,
+    });
+    if (!parity.ok) {
+      throw new LoggedError(
+        `Migration parity failed: existing event(s) no longer have an emission path: ${parity.missing.join(", ")}.`,
+      );
+    }
+  }
+  const initialMissing = missingPlanEvents(input.dir, input.plan.events);
+  if (initialMissing.length > 0) {
+    throw new LoggedError(
+      `Deterministic edits did not cover approved events: ${initialMissing.join(", ")}.`,
+    );
+  }
+  const validation = await validateBatch({
+    dir: input.dir,
+    env: input.env,
+    spawnCommand: input.spawnCommand,
+    events: input.plan.events,
+    before,
+    alreadyCovered: editResult.changedFiles.length === 0,
+    scripts: limits.batchValidationScripts,
+    onScriptRun: (run) => logScriptRun(trace, run, "deterministic"),
+  });
+  const validationArtifact = trace?.artifact(
+    "validation/deterministic.json",
+    `${JSON.stringify(validation, null, 2)}\n`,
+  );
+  trace?.event("validation_completed", {
+    scope: "batch",
+    label: "deterministic",
+    ok: validation.ok,
+    durationMs: validation.durationMs,
+    changedFiles: validation.changedFiles,
+    failures: validation.failures.map(formatValidationFailure),
+    checks: validation.checks,
+    ...(validationArtifact ? { artifactPath: validationArtifact.file } : {}),
+  });
+  if (!validation.ok) {
+    throw new LoggedError(
+      `Validation failed after deterministic edits: ${validation.failures.map(formatValidationFailure).join("; ")}`,
+    );
+  }
+  const finalFailures = await validateFinalScripts({
+    dir: input.dir,
+    env: input.env,
+    spawnCommand: input.spawnCommand,
+    scripts: limits.finalValidationScripts,
+    onScriptRun: (run) => logScriptRun(trace, run, "deterministic-final"),
+  });
+  trace?.event("validation_completed", {
+    scope: "final",
+    label: "deterministic-final",
+    ok: finalFailures.length === 0,
+    durationMs: Date.now() - startedAt,
+    failures: finalFailures.map(formatValidationFailure),
+  });
+  if (finalFailures.length > 0) {
+    throw new LoggedError(
+      `Final validation failed after deterministic edits: ${finalFailures.map(formatValidationFailure).join("; ")}`,
+    );
+  }
+  input.onTracked?.(plannedNames);
+  input.onValidated?.(plannedNames);
+  const summary: TrackSummary = {
+    ok: true,
+    outcome: "completed",
+    rounds: 0,
+    batches: 0,
+    attempts: {},
+    verified: plannedNames.length,
+    planned: plannedNames.length,
+    missing: [],
+  };
+  trace?.event("track_completed", {
+    summary,
+    deterministic: true,
+    strategy: implementation.strategy,
+    appliedEdits: editResult.applied,
+    skippedEdits: editResult.skipped,
+  });
+  return summary;
+}
+
 async function init(
   io: IO,
   flags: GlobalFlags,
@@ -1577,6 +1711,9 @@ async function init(
   const trackedEvents = [...(prepared.trackedEvents ?? [])];
   const validatedEvents = [...(prepared.validatedEvents ?? [])];
   let opencodeSessionId = prepared.opencodeSessionId ?? null;
+  const appliedEdits = [
+    ...(readInstrumentation(dir, projectId)?.appliedEdits ?? []),
+  ];
   const persistProgress = (): void => {
     saveInstrumentation(dir, {
       projectId,
@@ -1584,12 +1721,14 @@ async function init(
       journey,
       trackedEvents,
       validatedEvents,
+      appliedEdits,
       opencodeSessionId,
     });
     options.trace?.event("checkpoint_saved", {
       completed: [...completed],
       trackedEvents: trackedEvents.length,
       validatedEvents: validatedEvents.length,
+      appliedEdits: appliedEdits.length,
       opencodeSessionId,
     });
   };
@@ -1623,6 +1762,11 @@ async function init(
     return 1;
   };
 
+  options.trace?.event("engine_sync_started", {
+    projectId,
+    planHash: plan.planHash ?? null,
+    mode: plan.mode,
+  });
   if (completed.has("journey") && journey) {
     view.skip("save", "Already saved");
   } else {
@@ -1632,10 +1776,7 @@ async function init(
         journey = await readJourney({ cwd: dir, env, spawnCommand });
         saveInstrumentation(dir, { projectId, completed: [...completed], journey });
       }
-      await client.post(`/projects/${projectId}/journeys`, {
-        source: "init",
-        document: journey.document,
-      });
+      await uploadJourney(client, projectId, journey);
     } catch (err) {
       if (err instanceof ApiError) return stop("save", new Error("The journey map was not saved."));
       return stop("save", err);
@@ -1656,7 +1797,7 @@ async function init(
       if (!planValidation.ok) {
         throw new Error(`Plan validation failed: ${planValidation.errors.join("; ")}`);
       }
-      await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
+      await uploadFunnelsPlan(client, projectId, plan);
     } catch (err) {
       if (err instanceof ApiError) return stop("funnels", new Error(funnelError(err)));
       return stop("funnels", err);
@@ -1664,6 +1805,12 @@ async function init(
     remember("funnels");
     view.done("funnels");
   }
+  options.trace?.event("engine_sync_completed", {
+    projectId,
+    planHash: plan.planHash ?? null,
+    mode: plan.mode,
+    instrumenting,
+  });
 
   if (!instrumenting) {
     const text =
@@ -1705,10 +1852,9 @@ async function init(
   if (!completed.has("analytics")) {
     view.start("analytics");
     try {
-      await client.post(`/projects/${projectId}/cauldron/stream`, {});
-      const key = asRecord(await client.post(`/projects/${projectId}/cauldron/keys`, {}));
-      const secret = requiredField(key, "secret");
-      ingestUrl = resolveIngestHost(apiUrl, requiredField(key, "ingest_url"));
+      const cauldron = await provisionCauldron(client, projectId);
+      const secret = cauldron.secret;
+      ingestUrl = resolveIngestHost(apiUrl, cauldron.ingestUrl);
       view.redact(secret);
       writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
     } catch (err) {
@@ -1752,6 +1898,7 @@ async function init(
   let trackSummary: TrackSummary | null = null;
   let stage: "sdk" | "install" | "track" = "sdk";
   let runId = "";
+  let deterministicRun = false;
   const spec = sdkSpec(env);
   try {
     let shouldInstall = true;
@@ -1790,54 +1937,86 @@ async function init(
 
     stage = "track";
     view.start("track");
-    if (!journey) throw new Error("The approved plan has no journey map.");
-    const gateway = asRecord(
-      await client.post(`/projects/${projectId}/grow/gateway-token`, { purpose: "init" }),
-    );
-    const token = requiredField(gateway, "token");
-    runId = requiredField(gateway, "run_id");
-    const launch = readOpenCodeLaunch(gateway);
-    view.redact(token);
-    options.trace?.event("gateway_token_minted", {
-      purpose: "init",
-      phase: "track",
-      gatewayRunId: runId,
-      model: launch.model,
-    });
-    options.trace?.updateManifest({ gatewayRunId: runId, model: launch.model });
-    trackSummary = await instrumentPlanEvents({
-      dir,
-      env,
-      plan,
-      framework,
-      ingestUrl,
-      journeyBrief: journey.brief,
-      sdkSpec: spec,
-      launch,
-      token,
-      spawnCommand,
-      alreadyTracked: trackedEvents,
-      alreadyValidated: validatedEvents,
-      sessionId: opencodeSessionId,
-      seedFromSource: prepared.resumed || trackedEvents.length > 0,
-      trace: options.trace,
-      onBatchComplete: (names) => {
-        for (const name of names) {
-          if (!trackedEvents.includes(name)) trackedEvents.push(name);
-        }
-        persistProgress();
-      },
-      onValidated: (names) => {
-        for (const name of names) {
-          if (!validatedEvents.includes(name)) validatedEvents.push(name);
-        }
-        persistProgress();
-      },
-      onSession: (id) => {
-        opencodeSessionId = id;
-        persistProgress();
-      },
-    });
+    const deterministic =
+      plan.planVersion === 3 && plan.implementation !== undefined;
+    if (deterministic) {
+      deterministicRun = true;
+      trackSummary = await applyDeterministicPlan({
+        dir,
+        env,
+        plan,
+        spawnCommand,
+        appliedEdits,
+        trace: options.trace,
+        onApplied: (ids) => {
+          for (const id of ids) {
+            if (!appliedEdits.includes(id)) appliedEdits.push(id);
+          }
+          persistProgress();
+        },
+        onTracked: (names) => {
+          for (const name of names) {
+            if (!trackedEvents.includes(name)) trackedEvents.push(name);
+          }
+          persistProgress();
+        },
+        onValidated: (names) => {
+          for (const name of names) {
+            if (!validatedEvents.includes(name)) validatedEvents.push(name);
+          }
+          persistProgress();
+        },
+      });
+    } else {
+      if (!journey) throw new Error("The approved plan has no journey map.");
+      const gateway = asRecord(
+        await client.post(`/projects/${projectId}/grow/gateway-token`, { purpose: "init" }),
+      );
+      const token = requiredField(gateway, "token");
+      runId = requiredField(gateway, "run_id");
+      const launch = readOpenCodeLaunch(gateway);
+      view.redact(token);
+      options.trace?.event("gateway_token_minted", {
+        purpose: "init",
+        phase: "track",
+        gatewayRunId: runId,
+        model: launch.model,
+      });
+      options.trace?.updateManifest({ gatewayRunId: runId, model: launch.model });
+      trackSummary = await instrumentPlanEvents({
+        dir,
+        env,
+        plan,
+        framework,
+        ingestUrl,
+        journeyBrief: journey.brief,
+        sdkSpec: spec,
+        launch,
+        token,
+        spawnCommand,
+        alreadyTracked: trackedEvents,
+        alreadyValidated: validatedEvents,
+        sessionId: opencodeSessionId,
+        seedFromSource: prepared.resumed || trackedEvents.length > 0,
+        trace: options.trace,
+        onBatchComplete: (names) => {
+          for (const name of names) {
+            if (!trackedEvents.includes(name)) trackedEvents.push(name);
+          }
+          persistProgress();
+        },
+        onValidated: (names) => {
+          for (const name of names) {
+            if (!validatedEvents.includes(name)) validatedEvents.push(name);
+          }
+          persistProgress();
+        },
+        onSession: (id) => {
+          opencodeSessionId = id;
+          persistProgress();
+        },
+      });
+    }
     remember("track");
     view.done("track");
   } catch (err) {
@@ -1867,6 +2046,8 @@ async function init(
     expireError = await expireRun(client, projectId, runId);
     if (expireError) view.skip("finish", expireError);
     else view.done("finish");
+  } else if (deterministicRun && code === 0) {
+    view.skip("finish", "Deterministic apply");
   }
 
   if (failure) {
@@ -1897,11 +2078,16 @@ async function init(
       : ingest.receiving
         ? "\nFirst event arrived. The history backfill has started."
         : "\nNo events yet. Run the app, then `grow doctor` to confirm ingest and start the backfill.";
+  const deterministic = plan.planVersion === 3 && plan.implementation !== undefined;
   const text =
     code === 0
-      ? plan.mode === "migrate"
-        ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
-        : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
+      ? deterministic
+        ? plan.mode === "migrate"
+          ? `Applied the approved migration. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
+          : `Applied the approved plan. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
+        : plan.mode === "migrate"
+          ? `OpenCode finished the migration. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
+          : `OpenCode finished. ${ENV_FILE} has the Cauldron key. The SDK is helix-cauldron.${ingestLine}`
       : `OpenCode exited ${code}.`;
   if (flags.json || code === 0) {
     emit(
@@ -1989,22 +2175,27 @@ async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Pr
     }
   }
 
-  const existingEventNames =
-    plan.mode === "funnels-only"
-      ? [
-          ...new Set(
-            scanRepoEvidence(dir)
-              .existingCalls.map((call) => call.name)
-              .filter((name) => name.length > 0),
-          ),
-        ]
-      : undefined;
+  const evidence = scanRepoEvidence(dir);
+  const existingEventNames = buildExistingInventory(evidence).eventNames;
   const validation = validatePlan(plan, {
     dir,
-    ...(existingEventNames !== undefined ? { existingEventNames } : {}),
+    existingEventNames,
   });
   for (const error of validation.errors) {
     planErrors.push(`Plan validation failed: ${error}`);
+  }
+  if (plan.migration?.inventory && plan.migration.inventory.length > 0) {
+    const parity = verifyMigrationInventory(dir, plan.migration.inventory);
+    options.trace?.event("migration_parity", {
+      ok: parity.ok,
+      existingEvents: parity.existingEvents,
+      missing: parity.missing,
+    });
+    if (!parity.ok) {
+      planErrors.push(
+        `Migration parity failed: existing event(s) missing an emission path: ${parity.missing.join(", ")}.`,
+      );
+    }
   }
   if (plan.critic && plan.critic.passed === false) {
     const findings =
@@ -2174,13 +2365,15 @@ async function sync(
     return 1;
   };
 
+  options.trace?.event("engine_sync_started", {
+    projectId,
+    planHash: plan?.planHash ?? null,
+    mode: plan?.mode ?? null,
+  });
   if (journey && journey.document) {
     view.start("journeys");
     try {
-      await client.post(`/projects/${projectId}/journeys`, {
-        source: "init",
-        document: journey.document,
-      });
+      await uploadJourney(client, projectId, journey);
       view.done("journeys");
     } catch (err) {
       if (err instanceof ApiError) return stop("journeys", new Error("The journey map was not synced."));
@@ -2210,7 +2403,7 @@ async function sync(
       if (!planValidation.ok) {
         throw new Error(`Saved plan is invalid: ${planValidation.errors.join("; ")}`);
       }
-      await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
+      await uploadFunnelsPlan(client, projectId, plan);
       view.done("funnels");
     } catch (err) {
       if (err instanceof ApiError) return stop("funnels", new Error(funnelError(err)));
@@ -2221,6 +2414,12 @@ async function sync(
   }
 
   const syncedJourney = Boolean(journey && journey.document);
+  options.trace?.event("engine_sync_completed", {
+    projectId,
+    planHash: plan?.planHash ?? null,
+    journeys: syncedJourney,
+    funnels: funnels.length,
+  });
   emit(
     io,
     flags.json,
@@ -3420,6 +3619,17 @@ async function cloudInit(
             answers,
             events,
             funnels,
+            ...(Array.isArray(raw.funnelGaps)
+              ? { funnelGaps: raw.funnelGaps as InstrumentationPlan["funnelGaps"] }
+              : {}),
+            ...(raw.implementation &&
+            typeof raw.implementation === "object" &&
+            !Array.isArray(raw.implementation)
+              ? {
+                  implementation:
+                    raw.implementation as InstrumentationPlan["implementation"],
+                }
+              : {}),
             ...(preloadedMigration ? { migration: preloadedMigration } : {}),
             ...(Array.isArray(raw.propertyConcepts)
               ? {
@@ -3496,6 +3706,7 @@ async function cloudInit(
     if (plan === null) {
       view.start("plan");
       const evidence = scanRepoEvidence(dir);
+      const inventory = buildExistingInventory(evidence);
       const evidenceFile = writePlanEvidence(dir, {
         evidence,
         journeyComplete: journey.completeBrief ?? journey.brief,
@@ -3560,6 +3771,9 @@ async function cloudInit(
           playbook,
           requiredConcepts,
           ...(requirementsHash ? { requirementsHash } : {}),
+          planVersion: 3,
+          existingInventory: inventory,
+          existingEventNames: inventory.eventNames,
         }),
         trace: options.trace,
         traceLabel: "cloud-plan",
@@ -3586,7 +3800,9 @@ async function cloudInit(
         journey: journey.document,
         model,
         existing: detection,
-        planVersion: 2,
+        existingInventory: inventory,
+        existingEventNames: inventory.eventNames,
+        planVersion: 3,
         policy: policyRef,
         route: routeMeta,
         ...(requirementsHash
@@ -3598,6 +3814,7 @@ async function cloudInit(
       });
       const validation = validatePlan(completed, {
         dir,
+        existingEventNames: inventory.eventNames,
         ...planRequirementOptions,
       });
       if (!validation.ok) {
@@ -3681,19 +3898,29 @@ async function cloudInit(
     view.done("install", install.command);
 
     view.start("track");
-    activeTrack = await instrumentPlanEvents({
-      dir,
-      env,
-      plan: finalPlan,
-      framework,
-      ingestUrl,
-      journeyBrief: journey.brief,
-      sdkSpec: spec,
-      launch,
-      token: gatewayToken,
-      spawnCommand,
-      trace: options.trace,
-    });
+    if (finalPlan.planVersion === 3 && finalPlan.implementation !== undefined) {
+      activeTrack = await applyDeterministicPlan({
+        dir,
+        env,
+        plan: finalPlan,
+        spawnCommand,
+        trace: options.trace,
+      });
+    } else {
+      activeTrack = await instrumentPlanEvents({
+        dir,
+        env,
+        plan: finalPlan,
+        framework,
+        ingestUrl,
+        journeyBrief: journey.brief,
+        sdkSpec: spec,
+        launch,
+        token: gatewayToken,
+        spawnCommand,
+        trace: options.trace,
+      });
+    }
     view.done("track");
 
     view.start("commit");

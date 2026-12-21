@@ -7,6 +7,7 @@ import { ApiError, createClient, type HelixClient } from "./client.js";
 import { refreshSession } from "./session-refresh.js";
 import { writeConfig, type GrowConfig } from "./config.js";
 import { detectInstrumentation, describeInstrumentation, type InstrumentationDetection } from "./instrumentation.js";
+import { buildExistingInventory } from "./plan-inventory.js";
 import { installRoot, launchOpenCode, readOpenCodeLaunch, type SpawnCommand } from "./init.js";
 import type { IO } from "./output.js";
 import {
@@ -280,6 +281,7 @@ export async function prepareSetup(input: {
   let plan: InstrumentationPlan;
   try {
     const evidence = scanRepoEvidence(dir);
+    const inventory = buildExistingInventory(evidence);
     const evidenceFile = writePlanEvidence(dir, {
       evidence,
       journeyComplete: journey.completeBrief ?? journey.brief,
@@ -333,6 +335,9 @@ export async function prepareSetup(input: {
       playbook: playbookText(policy, decision.playbook),
       requiredConcepts,
       ...(requirements ? { requirementsHash: requirements.requirements_hash } : {}),
+      planVersion: 3,
+      existingInventory: inventory,
+      existingEventNames: inventory.eventNames,
     };
     // Strict critic blocking is a plan-mode gate (--plan-only and --apply).
     // Normal interactive init still records critic metadata and proceeds when
@@ -368,7 +373,9 @@ export async function prepareSetup(input: {
           journey: journey.document,
           model,
           existing: instrumentation,
-          planVersion: 2,
+          existingInventory: inventory,
+          existingEventNames: inventory.eventNames,
+          planVersion: 3,
           policy: policyRef,
           route: routeMeta,
           ...(requirements
@@ -380,7 +387,8 @@ export async function prepareSetup(input: {
         });
         const validation = validatePlan(candidate, {
           dir,
-          existingEventNames,
+          existingEventNames:
+            existingEventNames ?? inventory.eventNames,
           ...(requirements
             ? {
                 requiredConcepts: requiredConceptIds,
@@ -689,7 +697,7 @@ function playbookText(policy: Policy, playbook: string): string {
 }
 
 function existingNamesFromEvidence(evidence: RepoEvidence): string[] {
-  return [...new Set(evidence.existingCalls.map((call) => call.name).filter(Boolean))];
+  return buildExistingInventory(evidence).eventNames;
 }
 
 function journeyMapAvailable(document: unknown): boolean {
@@ -748,7 +756,7 @@ function applyGateError(
   if (!plan.critic || plan.critic.passed !== true) {
     return "The approved plan has no passing critic score. Run grow init --plan-only to produce a reviewed plan.";
   }
-  const validation = validatePlan(plan);
+  const validation = validatePlan(plan, { dir });
   if (!validation.ok) {
     return `The approved plan is invalid: ${validation.errors.join("; ")}`;
   }

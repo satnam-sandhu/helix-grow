@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { eventActionBase } from "./event-batches.js";
+import { isSafeEditPath, validateEditAgainstDir } from "./edit-apply.js";
 import type { InstrumentationPlan, PlanEvent } from "./plan.js";
 import {
   canonicalSemanticConcept,
@@ -48,6 +49,7 @@ export function validatePlan(
   }
 
   const mode = plan.mode;
+  const v3 = plan.planVersion === 3;
   if (typeof mode !== "string" || !PLAN_MODES.includes(mode as (typeof PLAN_MODES)[number])) {
     errors.push("plan.mode must be instrument, migrate, or funnels-only.");
   }
@@ -106,6 +108,34 @@ export function validatePlan(
       }
       if (raw.evidence !== undefined && typeof raw.evidence !== "string") {
         errors.push(`${where}.evidence must be a string when present.`);
+      }
+      if (v3) {
+        if (raw.origin !== "existing" && raw.origin !== "new") {
+          errors.push(`${where}.origin must be "existing" or "new" in a v3 plan.`);
+        }
+        if (raw.origin === "new") {
+          const why = typeof raw.why === "string" ? raw.why.trim() : "";
+          const route = typeof raw.route === "string" ? raw.route.trim() : "";
+          if (routeSlugs([route]).has(name)) {
+            errors.push(`${where}.name "${name}" looks like a route placeholder, not an event.`);
+          }
+          if (/^A step on a journey/i.test(why)) {
+            errors.push(`${where}.name "${name}" uses placeholder journey wording; name the real user action.`);
+          }
+          if (
+            Array.isArray(options.existingEventNames) &&
+            options.existingEventNames.map((item) => String(item).trim()).includes(name)
+          ) {
+            errors.push(`${where} is marked new but "${name}" already exists in the repository instrumentation.`);
+          }
+        }
+        if (
+          raw.origin === "existing" &&
+          Array.isArray(options.existingEventNames) &&
+          !options.existingEventNames.map((item) => String(item).trim()).includes(name)
+        ) {
+          errors.push(`${where} is marked existing but "${name}" is not in the repository instrumentation inventory.`);
+        }
       }
       if (raw.hints !== undefined) {
         validateHints(raw.hints, where, name, options.dir, errors, warnings);
@@ -191,6 +221,64 @@ export function validatePlan(
     });
   }
 
+  if (v3) {
+    const funnelRows = Array.isArray(funnelsRaw) ? funnelsRaw : [];
+    const buckets = funnelRows
+      .filter(isRecord)
+      .map((funnel) => (typeof funnel.bucket === "string" ? funnel.bucket.trim() : ""))
+      .filter((bucket) => FUNNEL_BUCKETS.includes(bucket as (typeof FUNNEL_BUCKETS)[number]));
+    for (const bucket of FUNNEL_BUCKETS) {
+      const count = buckets.filter((item) => item === bucket).length;
+      if (count > 1) {
+        errors.push(`plan.funnels may contain at most one ${bucket} funnel (got ${count}).`);
+      }
+    }
+    const gaps = Array.isArray(plan.funnelGaps) ? plan.funnelGaps : [];
+    if (plan.funnelGaps !== undefined && !Array.isArray(plan.funnelGaps)) {
+      errors.push("plan.funnelGaps must be an array when present.");
+    }
+    const gapBuckets = new Set<string>();
+    gaps.forEach((raw, index) => {
+      const where = `plan.funnelGaps[${index}]`;
+      if (!isRecord(raw)) {
+        errors.push(`${where} must be an object.`);
+        return;
+      }
+      const bucket = typeof raw.bucket === "string" ? raw.bucket.trim() : "";
+      if (!FUNNEL_BUCKETS.includes(bucket as (typeof FUNNEL_BUCKETS)[number])) {
+        errors.push(`${where}.bucket must be activation, acquisition, or monetization.`);
+      } else if (gapBuckets.has(bucket)) {
+        errors.push(`plan.funnelGaps repeats bucket "${bucket}".`);
+      } else if (buckets.includes(bucket as (typeof FUNNEL_BUCKETS)[number])) {
+        errors.push(`plan.funnelGaps includes "${bucket}" but a funnel for that bucket is planned.`);
+      } else {
+        gapBuckets.add(bucket);
+      }
+      requireNonEmptyString(raw.reason, `${where}.reason`, errors);
+    });
+    for (const bucket of FUNNEL_BUCKETS) {
+      if (!buckets.includes(bucket) && !gapBuckets.has(bucket)) {
+        errors.push(
+          `A v3 plan needs one ${bucket} funnel or a funnelGaps entry explaining why that bucket is unavailable.`,
+        );
+      }
+    }
+    const newEventNames = Array.isArray(eventsRaw)
+      ? eventsRaw
+          .filter((event): event is Record<string, unknown> => isRecord(event))
+          .filter((event) => event.origin === "new")
+          .map((event) => (typeof event.name === "string" ? event.name.trim() : ""))
+          .filter((name) => name.length > 0)
+      : [];
+    validateImplementation(
+      plan.implementation,
+      eventNames,
+      newEventNames,
+      options.dir,
+      errors,
+    );
+  }
+
   validatePropertyConcepts(plan.propertyConcepts, errors);
   validateIdentityMap(plan.identityMap, errors);
   validateRequiredConceptDecisions(plan, eventConcepts, options, errors);
@@ -228,6 +316,90 @@ export function validatePlan(
           errors.push("plan.migration.notes must be an array when present.");
         } else if (!migration.notes.every((item) => typeof item === "string")) {
           errors.push("plan.migration.notes must contain strings.");
+        }
+      }
+      if (v3) {
+        const inventory = migration.inventory;
+        if (!Array.isArray(inventory)) {
+          errors.push("A v3 migrate plan requires plan.migration.inventory from the deterministic scan.");
+        } else {
+          const invNames = new Set<string>();
+          inventory.forEach((item, index) => {
+            if (!isRecord(item)) {
+              errors.push(`plan.migration.inventory[${index}] must be an object.`);
+              return;
+            }
+            const name = typeof item.name === "string" ? item.name.trim() : "";
+            if (!name) {
+              errors.push(`plan.migration.inventory[${index}].name must be non-empty.`);
+              return;
+            }
+            if (invNames.has(name)) {
+              errors.push(`plan.migration.inventory repeats event "${name}".`);
+            }
+            invNames.add(name);
+            if (item.callSites !== undefined && !Array.isArray(item.callSites)) {
+              errors.push(`plan.migration.inventory[${index}].callSites must be an array when present.`);
+            }
+          });
+          const waived = new Set(
+            Array.isArray(migration.waivers)
+              ? migration.waivers
+                  .filter(isRecord)
+                  .map((item) => (typeof item.event === "string" ? item.event.trim() : ""))
+                  .filter((item) => item.length > 0)
+              : [],
+          );
+          const fromSet = new Set(
+            Array.isArray(migration.eventMap)
+              ? migration.eventMap
+                  .filter(isRecord)
+                  .map((item) => (typeof item.from === "string" ? item.from.trim() : ""))
+                  .filter((item) => item.length > 0)
+              : [],
+          );
+          const uncovered = [...invNames].filter(
+            (name) => !fromSet.has(name) && !waived.has(name),
+          );
+          for (const name of uncovered) {
+            errors.push(
+              `Existing event "${name}" has no migration.eventMap mapping or approved waiver.`,
+            );
+          }
+          const coverage = migration.coverage;
+          if (!isRecord(coverage)) {
+            errors.push("A v3 migrate plan requires plan.migration.coverage.");
+          } else {
+            if (coverage.existingEvents !== invNames.size) {
+              errors.push(
+                `plan.migration.coverage.existingEvents must equal the inventory count (${invNames.size}).`,
+              );
+            }
+            if (!Array.isArray(coverage.missing)) {
+              errors.push("plan.migration.coverage.missing must be an array.");
+            } else if (coverage.missing.length > 0) {
+              for (const name of coverage.missing) {
+                if (!waived.has(String(name))) {
+                  errors.push(`Migration coverage is missing existing event "${name}" with no waiver.`);
+                }
+              }
+            }
+          }
+          const waivers = migration.waivers;
+          if (waivers !== undefined) {
+            if (!Array.isArray(waivers)) {
+              errors.push("plan.migration.waivers must be an array when present.");
+            } else {
+              waivers.forEach((raw, index) => {
+                if (!isRecord(raw)) {
+                  errors.push(`plan.migration.waivers[${index}] must be an object.`);
+                  return;
+                }
+                requireNonEmptyString(raw.event, `plan.migration.waivers[${index}].event`, errors);
+                requireNonEmptyString(raw.reason, `plan.migration.waivers[${index}].reason`, errors);
+              });
+            }
+          }
         }
       }
     }
@@ -495,6 +667,111 @@ function validateHints(
   });
 }
 
+function routeSlugs(routes: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const route of routes) {
+    const clean = String(route ?? "")
+      .split("?")[0]
+      .split("#")[0]
+      .trim();
+    const parts = clean.split("/").filter((part) => part.length > 0 && !part.startsWith(":"));
+    const last = parts[parts.length - 1];
+    if (!last) continue;
+    out.add(last.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""));
+  }
+  return out;
+}
+
+const EDIT_OPS = ["insert_before", "insert_after", "replace"] as const;
+const EDIT_KINDS = ["migration", "new_event", "sdk_wire", "config"] as const;
+
+function validateImplementation(
+  value: unknown,
+  eventNames: Set<string>,
+  newEventNames: readonly string[],
+  dir: string | undefined,
+  errors: string[],
+): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) {
+    errors.push("plan.implementation must be an object when present.");
+    return;
+  }
+  if (
+    value.strategy !== "migrate_only" &&
+    value.strategy !== "migrate_and_insert" &&
+    value.strategy !== "insert_only"
+  ) {
+    errors.push("plan.implementation.strategy must be migrate_only, migrate_and_insert, or insert_only.");
+  }
+  const editsRaw = value.edits;
+  if (!Array.isArray(editsRaw)) {
+    errors.push("plan.implementation.edits must be an array.");
+    return;
+  }
+  const ids = new Set<string>();
+  const editedEvents = new Set<string>();
+  editsRaw.forEach((raw, index) => {
+    const where = `plan.implementation.edits[${index}]`;
+    if (!isRecord(raw)) {
+      errors.push(`${where} must be an object.`);
+      return;
+    }
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!id) errors.push(`${where}.id must be a non-empty string.`);
+    else if (ids.has(id)) errors.push(`${where}.id repeats "${id}".`);
+    else ids.add(id);
+    const file = typeof raw.file === "string" ? raw.file.trim() : "";
+    if (!file) errors.push(`${where}.file must be a non-empty string.`);
+    else if (!isSafeEditPath(file)) errors.push(`${where}.file is not an allowed edit path: ${file}`);
+    if (raw.lineHint !== undefined && !(typeof raw.lineHint === "number" && Number.isInteger(raw.lineHint) && raw.lineHint >= 1)) {
+      errors.push(`${where}.lineHint must be a positive integer.`);
+    }
+    const anchor = typeof raw.anchor === "string" ? raw.anchor : "";
+    if (!anchor.trim()) errors.push(`${where}.anchor must be a non-empty string.`);
+    if (raw.occurrence !== undefined && !(typeof raw.occurrence === "number" && Number.isInteger(raw.occurrence) && raw.occurrence >= 1)) {
+      errors.push(`${where}.occurrence must be a positive integer when present.`);
+    }
+    if (!EDIT_OPS.includes(raw.op as (typeof EDIT_OPS)[number])) {
+      errors.push(`${where}.op must be insert_before, insert_after, or replace.`);
+    }
+    if (typeof raw.text !== "string" || raw.text.trim().length === 0) {
+      errors.push(`${where}.text must be a non-empty string.`);
+    }
+    if (!EDIT_KINDS.includes(raw.kind as (typeof EDIT_KINDS)[number])) {
+      errors.push(`${where}.kind must be migration, new_event, sdk_wire, or config.`);
+    }
+    if (raw.baseSha256 !== undefined) {
+      if (typeof raw.baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(raw.baseSha256)) {
+        errors.push(`${where}.baseSha256 must be a 64-character lowercase hex string.`);
+      }
+    }
+    if (raw.event !== undefined) {
+      if (typeof raw.event !== "string" || raw.event.trim().length === 0) {
+        errors.push(`${where}.event must be a non-empty string when present.`);
+      } else {
+        const eventName = raw.event.trim();
+        if (!eventNames.has(eventName)) {
+          errors.push(`${where}.event "${eventName}" is not in plan.events.`);
+        } else {
+          editedEvents.add(eventName);
+        }
+      }
+    }
+    if (dir && file && isSafeEditPath(file) && anchor.trim()) {
+      const issue = validateEditAgainstDir(dir, raw as never);
+      if (issue) errors.push(`${where}: ${issue}`);
+    }
+  });
+  for (const name of newEventNames) {
+    if (!editedEvents.has(name)) {
+      errors.push(
+        `plan.implementation has no edit for new event "${name}"; every new event needs a deterministic edit.`,
+      );
+    }
+  }
+}
+
 function requireNonEmptyString(value: unknown, where: string, errors: string[]): void {
   if (typeof value !== "string" || value.trim().length === 0) {
     errors.push(`${where} must be a non-empty string.`);
@@ -533,6 +810,7 @@ export function criticScorePlan(
   }
 
   const typed = plan as InstrumentationPlan;
+  const v3 = typed.planVersion === 3;
   let score = 10;
   const findings: string[] = [];
   const deduct = (points: number, finding: string): void => {
@@ -556,11 +834,18 @@ export function criticScorePlan(
     deduct(1, "All events share a single route; journey coverage is incomplete.");
   }
 
-  if (funnels.length < 2) {
-    deduct(1, "Plan has fewer than two funnels.");
-  }
-  if (!funnels.some((funnel) => funnel.bucket === "activation")) {
-    deduct(1, "Plan has no activation funnel.");
+  if (!v3) {
+    if (funnels.length < 2) {
+      deduct(1, "Plan has fewer than two funnels.");
+    }
+    if (!funnels.some((funnel) => funnel.bucket === "activation")) {
+      deduct(1, "Plan has no activation funnel.");
+    }
+  } else if (
+    !funnels.some((funnel) => funnel.bucket === "activation") &&
+    !(typed.funnelGaps ?? []).some((gap) => gap.bucket === "activation")
+  ) {
+    deduct(1, "Plan has no activation funnel or activation gap explanation.");
   }
   const seenFunnels = new Set<string>();
   let duplicateFunnels = 0;
@@ -573,24 +858,26 @@ export function criticScorePlan(
     deduct(Math.min(2, duplicateFunnels), `Plan has ${duplicateFunnels} duplicate funnel(s).`);
   }
 
-  const outcomes = collectOutcomeCoverage(events);
-  const failureBases = [...outcomes.entries()].filter(([, value]) => value.failure);
-  if (failureBases.length === 0) {
-    deduct(2, "No failure outcome events are planned.");
-  } else {
-    const unpaired = failureBases
-      .filter(([, value]) => !value.attempt || !value.success)
-      .map(([base, value]) => {
-        const missing = [!value.attempt ? "attempt" : "", !value.success ? "success" : ""]
-          .filter(Boolean)
-          .join(" and ");
-        return { base, missing };
-      });
-    for (const item of unpaired.slice(0, 2)) {
-      deduct(
-        1,
-        `Failure events for "${item.base}" are missing paired ${item.missing} event(s).`,
-      );
+  if (!v3) {
+    const outcomes = collectOutcomeCoverage(events);
+    const failureBases = [...outcomes.entries()].filter(([, value]) => value.failure);
+    if (failureBases.length === 0) {
+      deduct(2, "No failure outcome events are planned.");
+    } else {
+      const unpaired = failureBases
+        .filter(([, value]) => !value.attempt || !value.success)
+        .map(([base, value]) => {
+          const missing = [!value.attempt ? "attempt" : "", !value.success ? "success" : ""]
+            .filter(Boolean)
+            .join(" and ");
+          return { base, missing };
+        });
+      for (const item of unpaired.slice(0, 2)) {
+        deduct(
+          1,
+          `Failure events for "${item.base}" are missing paired ${item.missing} event(s).`,
+        );
+      }
     }
   }
 

@@ -35,6 +35,8 @@ export type SavedRun = {
   trackedEvents?: string[];
   /** Approved event names that passed full repo validation. */
   validatedEvents?: string[];
+  /** Deterministic plan edit ids already applied. */
+  appliedEdits?: string[];
   /** Hash of the approved plan written with this run. */
   planHash?: string;
   /** OpenCode session continued across implementation batches. */
@@ -53,6 +55,7 @@ export function readInstrumentation(
   completed: InstrumentStep[];
   trackedEvents: string[];
   validatedEvents: string[];
+  appliedEdits: string[];
   planHash: string | null;
   opencodeSessionId: string | null;
 } | null {
@@ -63,6 +66,7 @@ export function readInstrumentation(
     completed: run.completed,
     trackedEvents: run.trackedEvents ?? [],
     validatedEvents: run.validatedEvents ?? [],
+    appliedEdits: run.appliedEdits ?? [],
     planHash: run.planHash ?? null,
     opencodeSessionId: run.opencodeSessionId ?? null,
   };
@@ -76,6 +80,7 @@ export function saveInstrumentation(
     journey?: JourneyRead | null;
     trackedEvents?: string[];
     validatedEvents?: string[];
+    appliedEdits?: string[];
     planHash?: string | null;
     opencodeSessionId?: string | null;
   },
@@ -87,6 +92,8 @@ export function saveInstrumentation(
     input.trackedEvents !== undefined ? input.trackedEvents : existing?.trackedEvents;
   const validatedEvents =
     input.validatedEvents !== undefined ? input.validatedEvents : existing?.validatedEvents;
+  const appliedEdits =
+    input.appliedEdits !== undefined ? input.appliedEdits : existing?.appliedEdits;
   const opencodeSessionId =
     input.opencodeSessionId !== undefined
       ? input.opencodeSessionId
@@ -109,6 +116,9 @@ export function saveInstrumentation(
   }
   if (validatedEvents && validatedEvents.length > 0) {
     run.validatedEvents = [...new Set(validatedEvents)];
+  }
+  if (appliedEdits && appliedEdits.length > 0) {
+    run.appliedEdits = [...new Set(appliedEdits)];
   }
   if (planHash) run.planHash = planHash;
   if (opencodeSessionId) run.opencodeSessionId = opencodeSessionId;
@@ -255,6 +265,13 @@ function normalizeRun(value: unknown): SavedRun | null {
       .map((item) => item.trim())
       .filter(Boolean))];
     if (events.length > 0) saved.validatedEvents = events;
+  }
+  if (Array.isArray(run.appliedEdits)) {
+    const edits = [...new Set(run.appliedEdits
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean))];
+    if (edits.length > 0) saved.appliedEdits = edits;
   }
   if (typeof run.opencodeSessionId === "string" && run.opencodeSessionId.trim()) {
     saved.opencodeSessionId = run.opencodeSessionId.trim();

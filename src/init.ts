@@ -252,6 +252,8 @@ export function opencodePermissions(input: {
     { action: "read", resource: ".env*", effect: "deny" },
   ];
   if (input.stage === "plan") {
+    rules.push({ action: "read", resource: ".helix/grow-runs/**", effect: "deny" });
+    rules.push({ action: "read", resource: "**/.helix/grow-runs/**", effect: "deny" });
     rules.push({ action: "edit", resource: "*", effect: "deny" });
     rules.push({ action: "edit", resource: input.planFile, effect: "allow" });
     if (input.dir) {
@@ -259,6 +261,9 @@ export function opencodePermissions(input: {
     }
     return rules;
   }
+  // Implementation runs never need prior run logs, checkpoints, or the plan artifact.
+  rules.push({ action: "read", resource: ".helix/**", effect: "deny" });
+  rules.push({ action: "read", resource: "**/.helix/**", effect: "deny" });
   rules.push({ action: "edit", resource: "*", effect: "allow" });
   rules.push({ action: "edit", resource: "*.env*", effect: "deny" });
   rules.push({ action: "edit", resource: ".env*", effect: "deny" });

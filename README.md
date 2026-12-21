@@ -131,16 +131,28 @@ the repository for existing analytics or experiment instrumentation.
 
 - If it finds another product, it asks once whether to migrate to Helix
   Cauldron. **No** keeps the existing instrumentation and only saves funnels.
-  **Yes** plans the migration, fills gaps, saves funnels, and replaces the old
-  calls.
+  **Yes** plans the migration, preserves every existing event/call site 1:1 in
+  `migration.inventory`/`eventMap`, saves funnels, and replaces the old calls.
 - A repository with no existing instrumentation plans, saves funnels, and
   installs the SDK without an approval prompt.
-- The plan covers every journey, including use after the aha moment, and
-  classifies each funnel as activation, acquisition, or monetization.
+- Plan v3 scopes funnels to **at most one core funnel per bucket** (`acquisition`,
+  `activation`, `monetization`). A bucket with no supporting events is recorded
+  in `funnelGaps` with a reason instead of inventing events.
+- Plan v3 is **existing-first**: funnel steps and KPI concepts reuse existing
+  event names; a new event is added only when no existing event can complete
+  that step. When the existing set is sufficient, the plan has zero new events
+  and implementation is migration-only.
+- The plan includes deterministic `implementation.edits` (file, line hint,
+  exact anchor phrase, operation, replacement/insertion text). `grow init`
+  applies these edits deterministically, validates the changed files, checks
+  migration parity, and only falls back to an OpenCode track batch for legacy
+  v2 plans. Route names are never used as event names.
 - The plan and each later step are checkpoints in the repository, so a second
-  `grow init` continues after the last finished step. Verified events are
-  checkpointed as soon as their tracking calls exist in source, even if lint or
-  the time budget stops the run, and resume seeds coverage from source too.
+  `grow init` continues after the last finished step. Verified events and applied
+  edit ids are checkpointed as soon as they exist in source.
+- Engine sync is a deterministic phase: journeys, the existing
+  `save`/`funnels` upload payload (`funnelUpload`), and Cauldron stream/keys are
+  preserved for configure v2, including in migrate-only/funnels-only runs.
 - `grow sync` re-pushes the saved journey map and funnels without running
   OpenCode.
 
@@ -175,9 +187,14 @@ OpenCode transcript can be inspected by session id for deeper tool-call detail.
 
 ### Implementation speed and validation
 
-- Approved events are batched by action family into batches of **25** by default
-  instead of 10, and one OpenCode session continues across batches (and across
-  resumes) so later batches reuse prior repository context.
+- Plan v3 edits are applied deterministically by exact anchor resolution
+  (line numbers are hints; missing/ambiguous anchors fail stale rather than
+  fuzzy-edit). The legacy OpenCode tracking path remains for v2 plans: approved
+  events are batched by action family into batches of **25** by default, and one
+  OpenCode session continues across batches (and across resumes).
+- Implementation-stage OpenCode permissions deny reading `.helix/**` (including
+  `.helix/grow-runs` traces and checkpoints); plan stage may read
+  `.helix/grow-evidence.md` and write only `.helix/grow-plan.json`.
 - Intermediate batches run the changed-file snapshot, syntax check, and
   deterministic coverage check. `typecheck`, `lint`, `build`, and `test` run
   once at final validation, so a full-repo `eslint .` does not run after every
