@@ -658,8 +658,8 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
 
   assert.equal(code, 0);
   const envText = fs.readFileSync(path.join(root, ".env.local"), "utf8");
-  assert.match(envText, /CAULDRON_KEY=hx_live_testkey/);
-  assert.match(envText, /CAULDRON_HOST=http:\/\/ingest.test/);
+  assert.match(envText, /NEXT_PUBLIC_CAULDRON_KEY=hx_live_testkey/);
+  assert.match(envText, /NEXT_PUBLIC_CAULDRON_HOST=http:\/\/ingest.test/);
   assert.doesNotMatch(envText, /hx_run/);
   assert.match(fs.readFileSync(path.join(root, ".gitignore"), "utf8"), /\.env\.local/);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
@@ -683,7 +683,7 @@ test("init writes the SDK env and starts OpenCode without showing secrets", asyn
   assert.equal(instrumented.config.small_model, "anthropic/claude-sonnet-4-6");
   assert.equal(instrumented.config.agent.build.model, "anthropic/claude-sonnet-4-6");
   assert.equal(instrumented.config.agents.build.model, "anthropic/claude-sonnet-4-6");
-  assert.match(instrumented.args.at(-1), /process\.env\.CAULDRON_KEY/);
+  assert.match(instrumented.args.at(-1), /process\.env\.NEXT_PUBLIC_CAULDRON_KEY/);
   assert.match(instrumented.args.at(-1), /opened_app/);
   assert.match(instrumented.args.at(-1), /saw_answer/);
   assert.match(instrumented.args.at(-1), /Rhumb journey map/);

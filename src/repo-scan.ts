@@ -107,7 +107,9 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
     text: stripCommentsKeepLines(source.text),
   }));
   const textsByFile = new Map(stripped.map((item) => [item.rel, item.text]));
-  const constants = collectStringConstants(stripped.map((item) => item.text));
+  const allTexts = stripped.map((item) => item.text);
+  const constants = collectStringConstants(allTexts);
+  const templateValues = collectAllStringValues(allTexts);
 
   const routes = new Set<string>();
   const routeByFile = new Map<string, string>();
@@ -140,17 +142,32 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
       const base = callMatch[2];
       const literal = callMatch[4];
       const identifier = callMatch[5];
-      let name = literal ? literal.trim() : "";
-      if (!name && identifier) {
+      const names: string[] = [];
+      if (literal) {
+        const raw = literal.trim();
+        if (raw.includes("${")) {
+          names.push(...expandTemplateEventNames(raw, templateValues));
+        } else if (raw) {
+          names.push(raw);
+        }
+      } else if (identifier) {
         // Only resolve module/object constants. Passing local parameters such as
         // `capture(name, props)` must not turn a common variable name into a
         // false event match.
         if (identifier.includes(".") || /^[A-Z_$]/.test(identifier)) {
-          name = resolveConstant(identifier, constants) ?? "";
+          const resolved = resolveConstant(identifier, constants) ?? "";
+          if (resolved.includes("${")) {
+            names.push(...expandTemplateEventNames(resolved, templateValues));
+          } else if (resolved) {
+            names.push(resolved);
+          }
         }
       }
-      if (base === "trackPageView") name = "$pageview";
-      if (!name) continue;
+      if (base === "trackPageView") {
+        names.length = 0;
+        names.push("$pageview");
+      }
+      if (names.length === 0) continue;
       const line = lineNumberAt(lineStarts, callMatch.index);
       const kind =
         base === "trackEvent" || base === "trackOnboardingEvent" || base === "trackPageView"
@@ -158,11 +175,13 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
           : base === "track"
             ? "track"
             : "capture";
-      const key = `${rel}:${line}:${kind}:${name}`;
-      if (callSeen.has(key)) continue;
-      if (calls.length >= MAX_CALLS) continue;
-      callSeen.add(key);
-      calls.push({ name, file: rel, line, kind });
+      for (const name of names) {
+        const key = `${rel}:${line}:${kind}:${name}`;
+        if (callSeen.has(key)) continue;
+        if (calls.length >= MAX_CALLS) continue;
+        callSeen.add(key);
+        calls.push({ name, file: rel, line, kind });
+      }
     }
 
     const lines = text.split("\n");
@@ -407,11 +426,80 @@ function collectStringConstants(texts: readonly string[]): Map<string, string> {
   return out;
 }
 
+function collectAllStringValues(texts: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, Set<string>>();
+  const add = (key: string, value: string) => {
+    if (!key || !value) return;
+    const set = out.get(key) ?? new Set<string>();
+    if (set.size < 20) set.add(value);
+    out.set(key, set);
+  };
+  for (const text of texts) {
+    for (const match of text.matchAll(
+      /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n;]+)?=\s*(["'`])([^"'`\r\n]+)\2/g,
+    )) {
+      add(match[1], match[3]);
+    }
+    for (const match of text.matchAll(
+      /\b([A-Za-z_$][\w$]*)\s*=\s*(["'`])([^"'`\r\n]+)\2/g,
+    )) {
+      add(match[1], match[3]);
+    }
+    for (const match of text.matchAll(
+      /\b([A-Za-z_$][\w$]*)\s*:\s*(["'`])([^"'`\r\n]+)\2/g,
+    )) {
+      add(match[1], match[3]);
+    }
+  }
+  return new Map([...out.entries()].map(([key, values]) => [key, [...values]]));
+}
+
 function resolveConstant(identifier: string, constants: Map<string, string>): string | undefined {
   const full = constants.get(identifier);
   if (full) return full;
   const last = identifier.split(".").at(-1) ?? identifier;
   return constants.get(last);
+}
+
+function templateConstantValues(
+  identifier: string,
+  values: Map<string, string[]>,
+): string[] {
+  const full = values.get(identifier);
+  if (full && full.length > 0) return full;
+  const last = identifier.split(".").at(-1) ?? identifier;
+  return values.get(last) ?? [];
+}
+
+/**
+ * Expand simple static template event names such as
+ * `${analyticsEventPrefix}_shared` across every observed string value of the
+ * variable in the repository. Unresolved templates are skipped instead of being
+ * reported as literal event names.
+ */
+function expandTemplateEventNames(
+  raw: string,
+  values: Map<string, string[]>,
+): string[] {
+  const parts: string[] = [];
+  let cursor = 0;
+  let combinations: string[] = [""];
+  const pattern = /\$\{([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw)) !== null) {
+    const literal = raw.slice(cursor, match.index);
+    const choices = templateConstantValues(match[1], values);
+    if (choices.length === 0) return [];
+    combinations = combinations
+      .flatMap((prefix) => choices.map((choice) => `${prefix}${literal}${choice}`))
+      .slice(0, 20);
+    cursor = match.index + match[0].length;
+  }
+  const tail = raw.slice(cursor);
+  const expanded = combinations
+    .map((prefix) => `${prefix}${tail}`.trim())
+    .filter((name) => name.length > 0 && !name.includes("${"));
+  return [...new Set(expanded)];
 }
 
 function routesFromPath(rel: string): string[] {

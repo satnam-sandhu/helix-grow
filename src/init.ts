@@ -144,6 +144,10 @@ export function envNames(framework: string): EnvNames {
   if (framework === "vite") {
     return { key: "VITE_CAULDRON_KEY", host: "VITE_CAULDRON_HOST" };
   }
+  if (framework === "next") {
+    // Next only inlines NEXT_PUBLIC_* variables into browser bundles.
+    return { key: "NEXT_PUBLIC_CAULDRON_KEY", host: "NEXT_PUBLIC_CAULDRON_HOST" };
+  }
   return { key: "CAULDRON_KEY", host: "CAULDRON_HOST" };
 }
 

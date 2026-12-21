@@ -80,6 +80,11 @@ export function missingPlanEvents(
   const callRe = callPattern([...BASE_CALLEES, ...wrappers]);
   const found = new Set<string>();
   for (const text of texts) {
+    // The trackPageView helper emits the canonical `$pageview` event, not a
+    // literal string at the call site.
+    if (wantedSet.has("$pageview") && /\btrackPageView\s*\(/.test(text)) {
+      found.add("$pageview");
+    }
     callRe.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = callRe.exec(text)) !== null) {

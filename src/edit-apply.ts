@@ -92,11 +92,30 @@ function applySingleEdit(content: string, edit: PlanEdit): { ok: true; content: 
   const resolved = resolveEditAnchor(content, edit);
   if (!resolved.ok) return resolved;
   const text = String(edit.text ?? "");
-  if (!text.trim()) return { ok: false, reason: "edit text must be non-empty" };
+  if (edit.op !== "remove" && !text.trim()) {
+    return { ok: false, reason: "edit text must be non-empty" };
+  }
   if (edit.op === "replace") {
     return {
       ok: true,
       content: `${content.slice(0, resolved.index)}${text}${content.slice(resolved.end)}`,
+    };
+  }
+  if (edit.op === "remove") {
+    const lineStart = lineStartAt(content, resolved.index);
+    const lineEnd = lineEndAt(content, resolved.index);
+    const line = content.slice(lineStart, lineEnd);
+    const anchor = String(edit.anchor ?? "");
+    if (line.trim() === anchor.trim()) {
+      const through = lineEnd < content.length ? lineEnd + 1 : lineEnd;
+      return {
+        ok: true,
+        content: `${content.slice(0, lineStart)}${content.slice(through)}`,
+      };
+    }
+    return {
+      ok: true,
+      content: `${content.slice(0, resolved.index)}${content.slice(resolved.end)}`,
     };
   }
   const anchorLineStart = lineStartAt(content, resolved.index);

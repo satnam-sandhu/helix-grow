@@ -22,6 +22,12 @@ import { uploadFunnelsPlan, uploadJourney, provisionCauldron } from "../dist/eng
 import { opencodePermissions } from "../dist/init.js";
 import { planBrief } from "../dist/plan.js";
 import { startLocalCaptureServer } from "../dist/local-capture.js";
+import {
+  applyMigrationRecipe,
+  ensureNextTranspilePackage,
+  removeOldProviderDependencies,
+  verifyProviderMigrationClean,
+} from "../dist/migration-recipe.js";
 import { run } from "../dist/cli.js";
 
 function write(root, rel, text) {
@@ -197,6 +203,249 @@ test("v3 validation rejects >1 funnel per bucket, route placeholders, missing ga
   assert.equal(migResult.ok, false);
   assert.ok(migResult.errors.some((error) => /no migration\.eventMap mapping/.test(error)));
   assert.ok(migResult.errors.some((error) => /missing existing event "value_seen"/.test(error)));
+});
+
+test("inventory expands simple template event names from repository constants", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-template-inventory-"));
+  write(
+    root,
+    "src/panel.ts",
+    [
+      "export function Share({ analyticsEventPrefix = 'creator_link' }) {",
+      "  trackEvent(`${analyticsEventPrefix}_shared`, {});",
+      "  trackEvent(`${analyticsEventPrefix}_copied`, {});",
+      "}",
+    ].join("\n"),
+  );
+  const inventory = buildExistingInventory(scanRepoEvidence(root));
+  assert.deepEqual(inventory.eventNames, ["creator_link_copied", "creator_link_shared"]);
+  assert.equal(inventory.excluded.some((name) => name.includes("${")), false);
+});
+
+test("v3 validation rejects posthog-shaped helix-cauldron edits", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-sdk-validate-"));
+  write(
+    dir,
+    "src/analytics.ts",
+    "import posthog from 'posthog-js';\nposthog.capture('old');\ntrackEvent('old2', {});\n",
+  );
+  const plan = completePlan({
+    mode: "migrate",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [] },
+    existingInventory: buildExistingInventory({
+      filesScanned: 1,
+      routes: [],
+      surfaces: [],
+      existingCalls: [
+        { name: "old", file: "src/analytics.ts", line: 2, kind: "capture" },
+        { name: "old2", file: "src/analytics.ts", line: 3, kind: "trackEvent" },
+      ],
+    }),
+    existingEventNames: ["old", "old2"],
+    planVersion: 3,
+    model: {
+      summary: "Migrate.",
+      events: [
+        event("old", "/", "Existing event.", { origin: "existing" }),
+        event("old2", "/next", "Existing event two.", { origin: "existing" }),
+      ],
+      funnels: [funnel("activation", "old", "old2")],
+      funnelGaps: [
+        { bucket: "acquisition", reason: "none" },
+        { bucket: "monetization", reason: "none" },
+      ],
+      migration: {
+        providers: ["posthog"],
+        notes: [],
+        gaps: [],
+        eventMap: [
+          { from: "old", to: "old" },
+          { from: "old2", to: "old2" },
+        ],
+      },
+      implementation: {
+        strategy: "migrate_only",
+        edits: [
+          {
+            id: "bad-import",
+            file: "src/analytics.ts",
+            lineHint: 1,
+            anchor: "import posthog from 'posthog-js';",
+            op: "replace",
+            text: "import cauldron from 'helix-cauldron';",
+            kind: "sdk_wire",
+          },
+          {
+            id: "bad-capture",
+            file: "src/analytics.ts",
+            lineHint: 2,
+            anchor: "posthog.capture('old');",
+            op: "replace",
+            text: "cauldron.capture('old');",
+            kind: "migration",
+          },
+        ],
+      },
+    },
+  });
+  // completePlan itself allows the event/funnel shape; validator must reject the
+  // fake SDK surface before an apply run can reach typecheck.
+  const patched = structuredClone(plan);
+  patched.events.push(...[]);
+  const validation = validatePlan(
+    { ...patched, events: patched.events },
+    { dir, existingEventNames: ["old"] },
+  );
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) => /no default export/.test(error)),
+    validation.errors.join("\n"),
+  );
+  assert.ok(
+    validation.errors.some((error) => /unsupported helix-cauldron API "\.capture/.test(error)),
+    validation.errors.join("\n"),
+  );
+});
+
+test("PostHog migration recipe adds Cauldron env edits, dependency cleanup, and test fallback", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-recipe-"));
+  write(
+    dir,
+    "package.json",
+    JSON.stringify(
+      { name: "app", dependencies: { next: "16.0.0", "posthog-js": "^1.335.2" } },
+      null,
+      2,
+    ) + "\n",
+  );
+  write(
+    dir,
+    "lib/analytics.ts",
+    [
+      "import posthog from 'posthog-js';",
+      "const posthogKey = process.env.NEXT_PUBLIC_POSTHOG_KEY;",
+      "const posthogHost = process.env.NEXT_PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com';",
+      "posthog.capture('opened_app');",
+      "posthog.capture('saw_answer');",
+      "if (!process.env.NEXT_PUBLIC_POSTHOG_KEY) return;",
+    ].join("\n"),
+  );
+  write(
+    dir,
+    "lib/analytics.test.ts",
+    "vi.mock('posthog-js', () => ({ default: { capture: vi.fn() } }));\n",
+  );
+  const inventory = buildExistingInventory({
+    filesScanned: 1,
+    routes: [],
+    surfaces: [],
+    existingCalls: [
+      { name: "opened_app", file: "lib/analytics.ts", line: 4, kind: "capture" },
+      { name: "saw_answer", file: "lib/analytics.ts", line: 5, kind: "capture" },
+    ],
+  });
+  const plan = completePlan({
+    mode: "migrate",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [] },
+    existing: { providers: [{ id: "posthog", name: "PostHog", evidence: [] }], cauldron: false },
+    existingInventory: inventory,
+    existingEventNames: inventory.eventNames,
+    planVersion: 3,
+    model: {
+      summary: "Migrate.",
+      events: [
+        event("opened_app", "/", "Open.", { origin: "existing" }),
+        event("saw_answer", "/chat", "Value.", { origin: "existing" }),
+      ],
+      funnels: [funnel("activation", "opened_app", "saw_answer")],
+      funnelGaps: [
+        { bucket: "acquisition", reason: "none" },
+        { bucket: "monetization", reason: "none" },
+      ],
+      migration: {
+        providers: ["posthog"],
+        notes: [],
+        gaps: [],
+        eventMap: [
+          { from: "opened_app", to: "opened_app" },
+          { from: "saw_answer", to: "saw_answer" },
+        ],
+      },
+      implementation: { strategy: "migrate_only", edits: [] },
+    },
+  });
+  applyMigrationRecipe(plan, dir);
+  const edits = plan.implementation.edits;
+  assert.ok(
+    edits.some(
+      (edit) =>
+        edit.file === "lib/analytics.ts" &&
+        edit.anchor === "NEXT_PUBLIC_POSTHOG_KEY" &&
+        edit.text === "NEXT_PUBLIC_CAULDRON_KEY",
+    ),
+  );
+  assert.ok(
+    edits.some(
+      (edit) =>
+        edit.file === "lib/analytics.ts" &&
+        edit.anchor === "NEXT_PUBLIC_POSTHOG_HOST" &&
+        edit.text === "NEXT_PUBLIC_CAULDRON_HOST",
+    ),
+  );
+  assert.ok(
+    edits.some(
+      (edit) =>
+        edit.file === "lib/analytics.ts" &&
+        edit.text === "https://helix-cauldron-ingest.wekan.company",
+    ),
+  );
+  assert.equal(
+    plan.implementation.fallbackTasks.some((task) =>
+      (task.files ?? []).includes("lib/analytics.test.ts"),
+    ),
+    true,
+  );
+  const validation = validatePlan(plan, { dir, existingEventNames: inventory.eventNames });
+  assert.equal(validation.ok, true, validation.errors.join("\n"));
+
+  const applied = applyPlanEdits({ dir, implementation: plan.implementation });
+  assert.equal(applied.ok, true, applied.errors.join("\n"));
+  const removed = removeOldProviderDependencies(dir, ["posthog"]);
+  assert.deepEqual(removed, ["posthog-js"]);
+  const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+  assert.equal("posthog-js" in pkg.dependencies, false);
+  assert.match(
+    fs.readFileSync(path.join(dir, "lib/analytics.ts"), "utf8"),
+    /process\.env\.NEXT_PUBLIC_CAULDRON_KEY/,
+  );
+  const clean = verifyProviderMigrationClean(dir, ["posthog"]);
+  assert.equal(clean.ok, false);
+  assert.ok(clean.issues.some((issue) => issue.file === "lib/analytics.ts"));
+});
+
+test("Next transpilePackages adds helix-cauldron once", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-next-config-"));
+  write(
+    dir,
+    "next.config.js",
+    "module.exports = { transpilePackages: ['nitrostack', 'yaml'] };\n",
+  );
+  const first = ensureNextTranspilePackage(dir, "helix-cauldron");
+  assert.deepEqual(first, { changed: true, file: "next.config.js" });
+  assert.match(
+    fs.readFileSync(path.join(dir, "next.config.js"), "utf8"),
+    /transpilePackages: \['nitrostack', 'yaml', 'helix-cauldron'\]/,
+  );
+  const second = ensureNextTranspilePackage(dir, "helix-cauldron");
+  assert.deepEqual(second, { changed: false, file: "next.config.js" });
 });
 
 test("v3 plan hash roundtrips implementation and funnel gaps", () => {
@@ -381,6 +630,9 @@ test("v3 prompt asks for one funnel per bucket and existing-first edits; track p
   assert.match(prompt, /Add a new event only when a funnel step or required KPI concept has no existing event/);
   assert.match(prompt, /Never name an event after a route slug/);
   assert.match(prompt, /implementation\.edits/);
+  assert.match(prompt, /import \{ createClient \} from "helix-cauldron"/);
+  assert.match(prompt, /NO default export and NO init, capture, group, register, reset, alias, or get_distinct_id/);
+  assert.match(prompt, /Existing event inventory has exactly 2 valid event name/);
 
   const trackRules = opencodePermissions({
     stage: "track",
@@ -780,6 +1032,15 @@ test("init --apply runs deterministic edits and engine sync without an OpenCode 
         strategy: "migrate_and_insert",
         edits: [
           {
+            id: "sdk-import",
+            file: "src/analytics.ts",
+            lineHint: 1,
+            anchor: "import posthog from 'posthog-js';",
+            op: "replace",
+            text: "import { createClient } from 'helix-cauldron';",
+            kind: "sdk_wire",
+          },
+          {
             id: "migrate-old-event",
             file: "src/analytics.ts",
             lineHint: 3,
@@ -893,7 +1154,11 @@ test("init --apply runs deterministic edits and engine sync without an OpenCode 
   );
   const runRecord = checkpoint.runs.find((item) => item.projectId === "proj_1");
   assert.ok(runRecord.completed.includes("track"));
-  assert.deepEqual(runRecord.appliedEdits.sort(), ["auth-login-started", "migrate-old-event"]);
+  assert.deepEqual(runRecord.appliedEdits.sort(), [
+    "auth-login-started",
+    "migrate-old-event",
+    "sdk-import",
+  ]);
   assert.equal(runRecord.trackedEvents.includes("auth_login_started"), true);
   assert.equal(runRecord.validatedEvents.includes("auth_login_completed"), true);
 });

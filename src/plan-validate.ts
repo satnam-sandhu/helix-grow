@@ -682,7 +682,7 @@ function routeSlugs(routes: readonly string[]): Set<string> {
   return out;
 }
 
-const EDIT_OPS = ["insert_before", "insert_after", "replace"] as const;
+const EDIT_OPS = ["insert_before", "insert_after", "replace", "remove"] as const;
 const EDIT_KINDS = ["migration", "new_event", "sdk_wire", "config"] as const;
 
 function validateImplementation(
@@ -733,10 +733,17 @@ function validateImplementation(
       errors.push(`${where}.occurrence must be a positive integer when present.`);
     }
     if (!EDIT_OPS.includes(raw.op as (typeof EDIT_OPS)[number])) {
-      errors.push(`${where}.op must be insert_before, insert_after, or replace.`);
+      errors.push(`${where}.op must be insert_before, insert_after, replace, or remove.`);
     }
-    if (typeof raw.text !== "string" || raw.text.trim().length === 0) {
+    if (raw.op === "remove") {
+      if (raw.text !== undefined && typeof raw.text !== "string") {
+        errors.push(`${where}.text must be a string when present.`);
+      }
+    } else if (typeof raw.text !== "string" || raw.text.trim().length === 0) {
       errors.push(`${where}.text must be a non-empty string.`);
+    } else if (typeof raw.text === "string") {
+      validateSdkEditText(raw.text, `${where}.text`, errors);
+      validateBehaviorReplacement(raw.text, raw.anchor, where, errors);
     }
     if (!EDIT_KINDS.includes(raw.kind as (typeof EDIT_KINDS)[number])) {
       errors.push(`${where}.kind must be migration, new_event, sdk_wire, or config.`);
@@ -825,6 +832,60 @@ function validateImplementation(
         `plan.implementation has no edit or fallback task for new event "${name}"; every new event needs a deterministic edit or explicit fallback task.`,
       );
     }
+  }
+}
+
+function commentOnlyText(text: string): boolean {
+  const stripped = text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|\n)\s*\/\/[^\n]*/g, "")
+    .replace(/^\s*\/\/[^\n]*$/gm, "")
+    .trim();
+  return stripped.length === 0;
+}
+
+function validateBehaviorReplacement(
+  text: string,
+  anchor: unknown,
+  where: string,
+  errors: string[],
+): void {
+  if (typeof anchor !== "string") return;
+  const anchorText = anchor.trim();
+  if (!commentOnlyText(text)) return;
+  if (/\b(?:posthog|cauldron|client|sdk|analytics)\s*\.\s*(init|capture|identify|group|reset|alias|get_distinct_id)\s*\(/.test(anchorText)) {
+    errors.push(
+      `${where}: comment-only replacement removes behavior from ${anchorText}. Preserve the behavior in code or record an approved change.`,
+    );
+  }
+  if (/\.reset\s*\(/.test(anchorText)) {
+    errors.push(
+      `${where}: reset must emit real code clearing 'cauldron_anonymous_id' instead of a comment.`,
+    );
+  }
+}
+
+function validateSdkEditText(
+  text: string,
+  where: string,
+  errors: string[],
+): void {
+  if (
+    /import\s+[A-Za-z_$][\w$]*\s*(?:,\s*\{[^}]*\})?\s*from\s*['"]helix-cauldron['"]/.test(
+      text,
+    )
+  ) {
+    errors.push(
+      `${where}: helix-cauldron has no default export; use import { createClient } from "helix-cauldron".`,
+    );
+  }
+  const badMethod = /\b(?:cauldron|client|sdk|analytics)\s*\.\s*(init|capture|group|register|reset|alias|get_distinct_id)\s*\(/.exec(
+    text,
+  );
+  if (badMethod) {
+    errors.push(
+      `${where}: unsupported helix-cauldron API ".${badMethod[1]}(...)"; createClient supports only track, identify, exposure, and flush.`,
+    );
   }
 }
 

@@ -13,6 +13,7 @@ import {
   SEMANTIC_ENTITY_TYPES,
 } from "./semantic-ontology.js";
 import type { ExistingInventory } from "./plan-inventory.js";
+import { cauldronSdkApiLines } from "./sdk-reference.js";
 
 /** Small canonical concept shortlist shown in the prompt; full list lives in evidence file. */
 const PROMPT_CONCEPT_SHORTLIST = [
@@ -271,7 +272,7 @@ export type PlanEdit = {
   lineHint: number;
   anchor: string;
   occurrence?: number;
-  op: "insert_before" | "insert_after" | "replace";
+  op: "insert_before" | "insert_after" | "replace" | "remove";
   text: string;
   kind: "migration" | "new_event" | "sdk_wire" | "config";
   baseSha256?: string;
@@ -320,6 +321,7 @@ export type PlanBriefInput = {
   planVersion?: number;
   existingInventory?: ExistingInventory;
   existingEventNames?: string[];
+  sdkEnv?: { key: string; host: string };
 };
 
 export function planBrief(input: PlanBriefInput): string {
@@ -334,6 +336,8 @@ export function planBrief(input: PlanBriefInput): string {
   const v3 = input.planVersion === 3;
   const existingEventNames =
     input.existingInventory?.eventNames ?? input.existingEventNames ?? [];
+  const sdkApiLines = cauldronSdkApiLines(input.sdkEnv);
+  const posthogMigration = v3 && providers.some((provider) => provider.id === "posthog");
   const scope = v3
     ? [
         "Scope is the small core measurement plan for three buckets: acquisition, activation, and monetization.",
@@ -343,6 +347,7 @@ export function planBrief(input: PlanBriefInput): string {
         "Decide which journey end is the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
         "Name every journey in the map and every journey in the source that the map missed, but only plan funnel steps and KPI events for the three core buckets.",
         "A journey is one inbound path to an end from the journey map.",
+        "Prefer a minimal activation funnel made of events that are guaranteed to occur in order for most users. Do not include optional UI paths or lifecycle events that fire on every app open unless they are the explicit funnel entry.",
       ]
     : input.mode === "funnels-only"
       ? [
@@ -435,7 +440,7 @@ export function planBrief(input: PlanBriefInput): string {
     "Do not edit application source, package.json, lockfiles, or env files.",
     `Write only ${input.planFile}.`,
     v3
-      ? 'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"...","origin":"existing|new","concept":"activation","entityType":"user","hints":[{"file":"src/path.ts","line":12,"surface":"..."}]}],"funnels":[{"bucket":"acquisition|activation|monetization","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry","concept":"signup"},{"event":"snake_name","label":"...","role":"aha","concept":"activation"}]}],"funnelGaps":[{"bucket":"monetization","reason":"No in-app revenue event exists in the repository evidence."}],"implementation":{"strategy":"migrate_only|migrate_and_insert|insert_only","edits":[{"id":"auth-login-started","event":"auth_login_started","file":"src/auth.ts","lineHint":42,"anchor":"exact existing source phrase","op":"insert_after|insert_before|replace","text":"trackEvent(\'auth_login_started\', { surface: \'auth\' });","kind":"new_event|migration|sdk_wire|config"}]},"propertyConcepts":[{"event":"invoice_paid","property":"amount","concept":"revenue","unit":"USD"}],"identityMap":[{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"canonical ClickHouse person_id"}]}'
+      ? 'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"...","origin":"existing|new","concept":"activation","entityType":"user","hints":[{"file":"src/path.ts","line":12,"surface":"..."}]}],"funnels":[{"bucket":"acquisition|activation|monetization","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry","concept":"signup"},{"event":"snake_name","label":"...","role":"aha","concept":"activation"}]}],"funnelGaps":[{"bucket":"monetization","reason":"No in-app revenue event exists in the repository evidence."}],"implementation":{"strategy":"migrate_only|migrate_and_insert|insert_only","edits":[{"id":"auth-login-started","event":"auth_login_started","file":"src/auth.ts","lineHint":42,"anchor":"exact existing source phrase","op":"insert_after|insert_before|replace|remove","text":"trackEvent(\'auth_login_started\', { surface: \'auth\' });","kind":"new_event|migration|sdk_wire|config"}]},"propertyConcepts":[{"event":"invoice_paid","property":"amount","concept":"revenue","unit":"USD"}],"identityMap":[{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"canonical ClickHouse person_id"}]}'
       : 'The file is one JSON object: {"summary":"...","ahaEnds":["/end"],"events":[{"name":"snake_name","route":"/route","why":"...","outcome":"success","action":"snake_action","concept":"activation","entityType":"user","hints":[{"file":"src/path.ts","line":12,"surface":"..."}]}],"funnels":[{"bucket":"activation","label":"...","steps":[{"event":"snake_name","label":"...","role":"entry","concept":"signup"},{"event":"snake_name","label":"...","role":"connecting"},{"event":"snake_name","label":"...","role":"aha","concept":"activation"}]}],"propertyConcepts":[{"event":"invoice_paid","property":"amount","concept":"revenue","unit":"USD"}],"identityMap":[{"entityType":"user","sourceField":"person_id","targetField":"entity_id","notes":"canonical ClickHouse person_id"}]}',
     v3
       ? 'Each event must set "origin" to "existing" (the name already exists in the repository evidence) or "new" (it does not exist yet). Prefer existing names for every funnel step. Add a new event only when a funnel step or required KPI concept has no existing event. If existing events are sufficient, add zero new events.'
@@ -447,7 +452,14 @@ export function planBrief(input: PlanBriefInput): string {
     "ahaEnds are the routes that deliver the aha moment's value events. The aha moment may be a loop of several value events; name every such route, not just one. Use a map route when it is the aha moment. Otherwise use the route you found in the source.",
     ...(v3 && existingEventNames.length > 0
       ? [
+          `Existing event inventory has exactly ${existingEventNames.length} valid event name(s); use that count for migration coverage and mapping.`,
           `Existing event names in the repository evidence (reuse these first): ${existingEventNames.join(", ")}.`,
+          ...(posthogMigration
+            ? [
+                "PostHog -> Cauldron migration recipe: replace the posthog-js import with named createClient; replace init with createClient({ key, host }); map capture to client.track and identify to client.identify; remove register calls (the wrapper already merges super properties); for reset emit real code clearing 'cauldron_anonymous_id' from localStorage in try/catch; for group/org preserve org_id via shared event properties/module context rather than a comment-only noop; remove alias/get_distinct_id; update every old POSTHOG env read and capture-disabled guard to the Cauldron env names above; remove the posthog-js dependency; update old-provider test mocks to use helix-cauldron. Never replace behavior-bearing SDK calls with comments.",
+              ]
+            : []),
+          ...sdkApiLines,
           "For migrate/insert implementation, every new event needs an implementation.edits entry with: id, event, file, lineHint, exact unique anchor phrase from the source, op (insert_after, insert_before, or replace), text, and kind. The anchor must exist uniquely in the file; lineHint is a hint, not the contract. Do not propose a new event if you cannot cite a real file/line/anchor.",
           'For migrate mode, plan only migration/sdk_wire edits when the existing event set is enough to build the core funnels; strategy is "migrate_only". Add new_event edits only for missing funnel steps, and use strategy "migrate_and_insert". Never rename existing events by default.',
           "Use funnelGaps entries for buckets with no supporting events instead of inventing events for them.",
@@ -457,7 +469,10 @@ export function planBrief(input: PlanBriefInput): string {
         ? [
             "Every new event needs an implementation.edits entry with: id, event, file, lineHint, exact unique anchor phrase from the source, op (insert_after, insert_before, or replace), text, and kind. The anchor must exist uniquely in the file; lineHint is a hint, not the contract. Do not propose a new event if you cannot cite a real file/line/anchor.",
             "Use funnelGaps entries for buckets with no supporting events instead of inventing events for them.",
+            "Prefer deterministic edits for every direct call-site replacement whose anchor exists (including imports, posthog.init, posthog.capture, posthog.identify, posthog.group, posthog.reset, and posthog.register). Use fallbackTasks only when an edit genuinely cannot be expressed as an exact anchor edit, and combine related fallback work into one task per file instead of creating several overlapping tasks.",
             "If a change cannot be expressed as an exact anchor edit, add an implementation.fallbackTasks entry with id, prompt, files, event (when applicable), and maxAttempts (1-3) instead of guessing.",
+            "If an anchor phrase appears more than once in the file, inspect the file and set occurrence (1-based) for the intended call site instead of relying on the line hint.",
+            ...sdkApiLines,
           ]
         : []),
     ...mode,
@@ -1393,7 +1408,10 @@ function parseImplementation(value: unknown): ImplementationPlan | undefined {
     const anchor = typeof item.anchor === "string" ? item.anchor : "";
     const text = typeof item.text === "string" ? item.text : "";
     const op =
-      item.op === "insert_before" || item.op === "insert_after" || item.op === "replace"
+      item.op === "insert_before" ||
+      item.op === "insert_after" ||
+      item.op === "replace" ||
+      item.op === "remove"
         ? item.op
         : null;
     const kind =
@@ -1407,7 +1425,8 @@ function parseImplementation(value: unknown): ImplementationPlan | undefined {
       typeof item.lineHint === "number" && Number.isInteger(item.lineHint) && item.lineHint >= 1
         ? item.lineHint
         : 1;
-    if (!id || !file || !anchor || !text || !op || ids.has(id)) continue;
+    if (!id || !file || !anchor || !op || ids.has(id)) continue;
+    if (op !== "remove" && !text) continue;
     ids.add(id);
     const edit: PlanEdit = {
       id,

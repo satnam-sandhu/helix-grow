@@ -67,6 +67,13 @@ import { applyPlanEdits, verifyMigrationInventory } from "./edit-apply.js";
 import { buildExistingInventory } from "./plan-inventory.js";
 import { provisionCauldron, uploadFunnelsPlan, uploadJourney } from "./engine-sync.js";
 import { startLocalCaptureServer } from "./local-capture.js";
+import {
+  applyMigrationRecipe,
+  ensureNextTranspilePackage,
+  removeOldProviderDependencies,
+  verifyProviderMigrationClean,
+} from "./migration-recipe.js";
+import { cauldronSdkApiLines } from "./sdk-reference.js";
 import { createPlanGuard } from "./plan-integrity.js";
 import {
   formatValidationFailure,
@@ -1497,6 +1504,7 @@ async function instrumentPlanEvents(input: {
 function fallbackTaskPrompt(
   plan: InstrumentationPlan,
   task: NonNullable<NonNullable<InstrumentationPlan["implementation"]>["fallbackTasks"]>[number],
+  sdkEnv?: { key: string; host: string },
 ): string {
   const files =
     task.files && task.files.length > 0
@@ -1511,6 +1519,7 @@ function fallbackTaskPrompt(
       : []),
     files,
     "Use the existing helix-cauldron SDK, client, or tracking wrapper already in this repository. Do not install a second SDK.",
+    ...cauldronSdkApiLines(sdkEnv),
     "Do not read or edit .helix/**, .env*, lockfiles, or secret files. Do not create markdown or summary documents.",
     "Leave the source change in place and stop after this task is complete.",
   ].join("\n");
@@ -1525,6 +1534,7 @@ async function applyDeterministicPlan(input: {
   appliedFallbacks?: string[];
   launch?: ReturnType<typeof readOpenCodeLaunch>;
   token?: string;
+  sdkEnv?: { key: string; host: string };
   trace?: RunTrace;
   onApplied?: (ids: string[]) => void;
   onFallbackApplied?: (id: string) => void;
@@ -1578,7 +1588,7 @@ async function applyDeterministicPlan(input: {
         Math.min(3, Math.floor(task.maxAttempts ?? 1)),
       );
       const sessionId = newOpenCodeSessionId();
-      const prompt = fallbackTaskPrompt(input.plan, task);
+      const prompt = fallbackTaskPrompt(input.plan, task, input.sdkEnv);
       let lastError = "";
       let succeeded = false;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -1652,6 +1662,49 @@ async function applyDeterministicPlan(input: {
           lastError || `Fallback task ${task.id} failed after ${maxAttempts} attempt(s).`,
         );
       }
+    }
+  }
+  if (editResult.changedFiles.length > 0 || fallbackTasks.length > 0) {
+    let framework = "node";
+    try {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.join(input.dir, "package.json"), "utf8"),
+      ) as Record<string, unknown>;
+      framework = detectFramework(pkg);
+    } catch {
+      framework = "node";
+    }
+    if (framework === "next") {
+      const nextConfig = ensureNextTranspilePackage(input.dir, "helix-cauldron");
+      if (nextConfig.changed) {
+        trace?.event("next_transpile_updated", { file: nextConfig.file });
+      }
+    }
+  }
+  if (
+    input.plan.mode === "migrate" &&
+    (input.plan.migration?.providers ?? []).length > 0
+  ) {
+    const removedDependencies = removeOldProviderDependencies(
+      input.dir,
+      input.plan.migration?.providers ?? [],
+    );
+    const clean = verifyProviderMigrationClean(
+      input.dir,
+      input.plan.migration?.providers ?? [],
+    );
+    trace?.event("migration_cleanup", {
+      ok: clean.ok,
+      providers: input.plan.migration?.providers ?? [],
+      removedDependencies,
+      issues: clean.issues,
+    });
+    if (!clean.ok) {
+      throw new LoggedError(
+        `Migration cleanup failed: ${clean.issues
+          .map((issue) => `${issue.file} ${issue.message}`)
+          .join("; ")}.`,
+      );
     }
   }
   if (input.plan.migration?.inventory && input.plan.migration.inventory.length > 0) {
@@ -2026,12 +2079,17 @@ async function init(
   const spec = sdkSpec(env);
   try {
     let shouldInstall = true;
+    const removedProviderDeps =
+      plan.mode === "migrate"
+        ? removeOldProviderDependencies(dir, plan.migration?.providers ?? [])
+        : [];
     if (completed.has("sdk")) {
       view.skip("sdk", "Already added");
-      shouldInstall = !completed.has("install");
+      shouldInstall = !completed.has("install") || removedProviderDeps.length > 0;
     } else {
       view.start("sdk");
-      shouldInstall = writePackageDependency(dir, spec);
+      shouldInstall =
+        writePackageDependency(dir, spec) || removedProviderDeps.length > 0;
       remember("sdk");
       view.done("sdk", frameworkName(framework));
     }
@@ -2097,6 +2155,7 @@ async function init(
         appliedFallbacks,
         ...(fallbackLaunch ? { launch: fallbackLaunch } : {}),
         ...(fallbackToken ? { token: fallbackToken } : {}),
+        sdkEnv: envNames(framework),
         trace: options.trace,
         onApplied: (ids) => {
           for (const id of ids) {
@@ -2752,7 +2811,15 @@ function frameworkName(framework: string): string {
 }
 
 function readIngestHost(dir: string, framework: string): string | null {
-  return readEnvValue(dir, envNames(framework).host);
+  const names = envNames(framework);
+  return readEnvValue(dir, names.host) ?? readEnvValue(dir, "CAULDRON_HOST");
+}
+
+function readCauldronKeyPresent(dir: string, framework: string): boolean {
+  const names = envNames(framework);
+  return Boolean(
+    readEnvValue(dir, names.key) ?? readEnvValue(dir, "CAULDRON_KEY"),
+  );
 }
 
 function readEnvValue(dir: string, name: string): string | null {
@@ -2994,7 +3061,7 @@ async function experimentImplement(
     ingestUrl = "";
     completed.delete("analytics");
   }
-  const keyPresent = Boolean(readEnvValue(dir, names.key));
+  const keyPresent = readCauldronKeyPresent(dir, framework);
   if (ingestUrl && keyPresent) {
     view.skip("analytics", "Already set up");
     if (!completed.has("analytics")) remember("analytics");
@@ -4034,6 +4101,7 @@ async function cloudInit(
           planVersion: 3,
           existingInventory: inventory,
           existingEventNames: inventory.eventNames,
+          sdkEnv: names,
         }),
         trace: options.trace,
         traceLabel: "cloud-plan",
@@ -4072,6 +4140,7 @@ async function cloudInit(
             }
           : {}),
       });
+      applyMigrationRecipe(completed, dir);
       const validation = validatePlan(completed, {
         dir,
         existingEventNames: inventory.eventNames,
@@ -4135,6 +4204,9 @@ async function cloudInit(
 
     const spec = sdkSpec(env);
     view.start("sdk");
+    if (finalPlan.mode === "migrate") {
+      removeOldProviderDependencies(dir, finalPlan.migration?.providers ?? []);
+    }
     writePackageDependency(dir, spec);
     if (noPush) {
       writeCloudEnvExample(dir, names);
@@ -4166,6 +4238,7 @@ async function cloudInit(
         spawnCommand,
         ...(launch ? { launch } : {}),
         token: gatewayToken,
+        sdkEnv: names,
         trace: options.trace,
       });
     } else {

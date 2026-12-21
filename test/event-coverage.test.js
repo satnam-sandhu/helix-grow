@@ -88,6 +88,20 @@ test("resolves events forwarded through a custom wrapper function", () => {
   assert.deepEqual(missing, []);
 });
 
+test("counts trackPageView helper calls as $pageview coverage", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "src/page.ts"),
+    "export function view() { trackPageView('home'); }\n",
+  );
+  assert.deepEqual(missingPlanEvents(root, [{ name: "$pageview" }]), []);
+  assert.deepEqual(
+    missingPlanEvents(root, [{ name: "$pageview" }, { name: "other" }]),
+    ["other"],
+  );
+});
+
 test("dedupes plan names and keeps plan order", () => {
   const root = temp();
   fs.writeFileSync(path.join(root, "a.js"), "track('b');\n");

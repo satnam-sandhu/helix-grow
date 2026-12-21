@@ -67,6 +67,8 @@ const REMOTE_EVENTS = new Set([
   "edit_failed",
   "edits_completed",
   "migration_parity",
+  "migration_cleanup",
+  "next_transpile_updated",
   "fallback_started",
   "fallback_finished",
   "fallback_failed",

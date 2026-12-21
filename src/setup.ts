@@ -8,7 +8,15 @@ import { refreshSession } from "./session-refresh.js";
 import { writeConfig, type GrowConfig } from "./config.js";
 import { detectInstrumentation, describeInstrumentation, type InstrumentationDetection } from "./instrumentation.js";
 import { buildExistingInventory } from "./plan-inventory.js";
-import { installRoot, launchOpenCode, readOpenCodeLaunch, type SpawnCommand } from "./init.js";
+import {
+  detectFramework,
+  envNames,
+  installRoot,
+  launchOpenCode,
+  readOpenCodeLaunch,
+  type SpawnCommand,
+} from "./init.js";
+import { applyMigrationRecipe } from "./migration-recipe.js";
 import type { IO } from "./output.js";
 import {
   PLAN_FILE,
@@ -282,6 +290,18 @@ export async function prepareSetup(input: {
   try {
     const evidence = scanRepoEvidence(dir);
     const inventory = buildExistingInventory(evidence);
+    let framework = "node";
+    try {
+      framework = detectFramework(
+        JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as Record<
+          string,
+          unknown
+        >,
+      );
+    } catch {
+      framework = "node";
+    }
+    const sdkEnv = envNames(framework);
     const evidenceFile = writePlanEvidence(dir, {
       evidence,
       journeyComplete: journey.completeBrief ?? journey.brief,
@@ -338,6 +358,7 @@ export async function prepareSetup(input: {
       planVersion: 3,
       existingInventory: inventory,
       existingEventNames: inventory.eventNames,
+      sdkEnv,
     };
     // Strict critic blocking is a plan-mode gate (--plan-only and --apply).
     // Normal interactive init still records critic metadata and proceeds when
@@ -385,6 +406,7 @@ export async function prepareSetup(input: {
               }
             : {}),
         });
+        applyMigrationRecipe(candidate, dir);
         const validation = validatePlan(candidate, {
           dir,
           existingEventNames:
