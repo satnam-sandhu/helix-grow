@@ -627,6 +627,7 @@ async function draftPlan(input: {
   const runId = requiredField(gateway, "run_id");
   const launch = readOpenCodeLaunch(gateway);
   input.redact(token);
+  input.trace?.updateManifest({ gatewayRunId: runId });
   input.trace?.event("gateway_token_minted", {
     purpose: "init",
     phase: "plan",
@@ -657,6 +658,7 @@ async function draftPlan(input: {
       spawnCommand: input.spawnCommand,
     });
   } finally {
+    await input.trace?.flushRemote();
     await input.client
       .post(`/projects/${input.projectId}/grow/gateway-token/${runId}/expire`, {})
       .catch(() => undefined);

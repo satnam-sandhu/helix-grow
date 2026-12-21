@@ -241,6 +241,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
         command,
         cliVersion: VERSION,
         env,
+        fetchImpl: options.fetchImpl,
         metadata: {
           apiUrl,
           projectId: config.projectId ?? null,
@@ -313,11 +314,13 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
   try {
     const code = await dispatch();
     trace?.finish({ exitCode: code, ok: code === 0 });
+    await trace?.flushRemote();
     return code;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const flags = "flags" in parsed ? parsed.flags : undefined;
     trace?.finish({ exitCode: 1, ok: false, error: message });
+    await trace?.flushRemote();
     if (flags?.json) {
       emit(io, true, { ok: false, error: message, trace: traceSummary(trace) }, message);
     } else {
@@ -1859,6 +1862,7 @@ async function init(
 
   let expireError: string | null = null;
   if (runId) {
+    await options.trace?.flushRemote();
     view.start("finish");
     expireError = await expireRun(client, projectId, runId);
     if (expireError) view.skip("finish", expireError);
@@ -4094,6 +4098,7 @@ async function launchExperimentStage(input: {
     });
     return { result, runId };
   } finally {
+    await input.trace?.flushRemote();
     await input.client
       .post(`/projects/${input.projectId}/grow/gateway-token/${runId}/expire`, {})
       .catch(() => undefined);

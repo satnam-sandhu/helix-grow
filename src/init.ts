@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./plan.js";
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
+import { createOpenCodeStream } from "./opencode-json.js";
 import type { RunTrace } from "./trace.js";
 
 export const SDK_PACKAGE = "helix-cauldron";
@@ -14,12 +15,24 @@ export const SDK_SPEC = `${SDK_PACKAGE}@${SDK_VERSION}`;
 export const SDK_SPEC_ENV = "HELIX_CAULDRON_SDK_SPEC";
 export const ENV_FILE = ".env.local";
 
-export type SpawnResult = { code: number; stdout?: string; stderr?: string };
+export type SpawnResult = {
+  code: number;
+  stdout?: string;
+  stderr?: string;
+  sessionId?: string;
+};
+
+export type SpawnOptions = {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** Optional live chunk callback used for NDJSON/event tracing. */
+  onData?: (stream: "stdout" | "stderr", chunk: string) => void;
+};
 
 export type SpawnCommand = (
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: SpawnOptions,
 ) => Promise<SpawnResult>;
 
 export function installRoot(flag: string | undefined, cwd: string): string {
@@ -187,6 +200,7 @@ export type OpenCodeLaunch = {
   providers: Record<string, unknown>;
   apiKeyEnv: string;
   clearEnv: string[];
+  baseUrl?: string;
 };
 
 /** The engine chooses the model. This only checks the launch document is present. */
@@ -199,11 +213,13 @@ export function readOpenCodeLaunch(body: Record<string, unknown>): OpenCodeLaunc
   const clearEnv = Array.isArray(body.clear_env)
     ? body.clear_env.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
     : [];
+  const baseUrl = typeof body.base_url === "string" ? body.base_url.trim() : "";
   return {
     model,
     apiKeyEnv,
     clearEnv,
     providers: body.opencode as Record<string, unknown>,
+    ...(baseUrl ? { baseUrl } : {}),
   };
 }
 
@@ -460,7 +476,7 @@ export function writePackageDependency(targetDir: string, spec: string = SDK_SPE
 export async function captureSpawn(
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv },
+  options: SpawnOptions,
 ): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -470,11 +486,21 @@ export async function captureSpawn(
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    const forward = (stream: "stdout" | "stderr", chunk: Buffer | string): void => {
+      if (!options.onData) return;
+      try {
+        options.onData(stream, typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+      } catch {
+        // Live tracing must never break the child process.
+      }
+    };
     child.stdout?.on("data", (chunk: Buffer | string) => {
       stdout.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      forward("stdout", chunk);
     });
     child.stderr?.on("data", (chunk: Buffer | string) => {
       stderr.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      forward("stderr", chunk);
     });
     child.on("error", reject);
     child.on("close", (code) =>
@@ -516,16 +542,20 @@ export async function launchOpenCode(input: {
 }): Promise<SpawnResult> {
   const run = input.spawnCommand ?? defaultSpawn;
   const trace = input.trace;
+  const stage = input.stage ?? "plan";
   const label = (input.traceLabel ?? input.stage ?? "opencode")
     .replace(/[^A-Za-z0-9._-]/g, "-")
     .replace(/-+/g, "-");
   trace?.redact(input.token);
   const promptArtifact = trace?.artifact(`prompts/${label}.txt`, input.prompt);
   const startedAt = Date.now();
+  const correlation = trace
+    ? correlationHeaders(trace.runId, stage, label, input.traceContext)
+    : {};
   trace?.event("agent_started", {
     agent: "opencode",
     label,
-    stage: input.stage ?? "plan",
+    stage,
     model: input.model,
     sessionId: input.sessionId ?? null,
     command: "opencode",
@@ -535,18 +565,26 @@ export async function launchOpenCode(input: {
       "--auto",
       "--model",
       input.model,
+      "--format",
+      "json",
       ...(input.sessionId ? ["--session", input.sessionId] : []),
       "<prompt>",
     ],
     promptBytes: Buffer.byteLength(input.prompt),
     ...(promptArtifact ? { promptPath: promptArtifact.file } : {}),
+    ...(Object.keys(correlation).length > 0 ? { correlation } : {}),
     ...(input.traceContext ?? {}),
   });
+  const providersWithHeaders = withProviderHeaders(input.providers, correlation);
+  const baseUrl = providerBaseUrl(input.providers);
+  if (baseUrl && trace) {
+    trace.attachRemote({ url: growTraceEndpoint(baseUrl), token: input.token });
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-grow-"));
   const configFile = path.join(dir, "opencode.json");
   const configDir = path.join(dir, "config");
   fs.mkdirSync(configDir, { recursive: true });
-  const config = opencodeConfig(input.model, input.providers, {
+  const config = opencodeConfig(input.model, providersWithHeaders, {
     stage: input.stage,
     planFile: input.planFile,
     dir: input.cwd,
@@ -567,14 +605,108 @@ export async function launchOpenCode(input: {
   };
   for (const name of input.clearEnv ?? []) delete env[name];
   env[input.apiKeyEnv] = input.token;
-  const args = ["run", "--standalone", "--auto", "--model", input.model];
+  const args = ["run", "--standalone", "--auto", "--model", input.model, "--format", "json"];
   if (input.sessionId) args.push("--session", input.sessionId);
   args.push(input.prompt);
+  let observedSessionId: string | null = input.sessionId ?? null;
+  const stream = createOpenCodeStream((event) => {
+    const context = input.traceContext ?? {};
+    if (event.kind === "session") {
+      observedSessionId = event.sessionId;
+      trace?.event("agent_session", {
+        agent: "opencode",
+        label,
+        stage,
+        model: input.model,
+        sessionId: event.sessionId,
+        expectedSessionId: input.sessionId ?? null,
+        ...context,
+      });
+      trace?.updateManifest(
+        stage === "track"
+          ? { trackSessionId: event.sessionId }
+          : { planSessionId: event.sessionId },
+      );
+      return;
+    }
+    if (event.kind === "tool") {
+      trace?.event("agent_tool", {
+        agent: "opencode",
+        label,
+        stage,
+        sessionId: event.sessionId ?? observedSessionId,
+        tool: event.tool,
+        ...(event.callId ? { callId: event.callId } : {}),
+        ...(event.status ? { status: event.status } : {}),
+        ...(event.inputPreview ? { inputPreview: event.inputPreview } : {}),
+        ...(event.path ? { path: event.path } : {}),
+        ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+        ...(event.outputBytes !== undefined ? { outputBytes: event.outputBytes } : {}),
+        ...(event.error ? { error: event.error } : {}),
+        ...context,
+      });
+      return;
+    }
+    if (event.kind === "text") {
+      trace?.event("agent_text", {
+        agent: "opencode",
+        label,
+        stage,
+        sessionId: event.sessionId ?? observedSessionId,
+        textPreview: event.text.slice(0, 1000),
+        textBytes: Buffer.byteLength(event.text),
+        ...context,
+      });
+      return;
+    }
+    if (event.kind === "step") {
+      trace?.event("agent_step", {
+        agent: "opencode",
+        label,
+        stage,
+        sessionId: event.sessionId ?? observedSessionId,
+        ...(event.reason ? { reason: event.reason } : {}),
+        cost: event.cost,
+        ...(event.tokens ? { tokens: event.tokens } : {}),
+        ...context,
+      });
+      return;
+    }
+    if (event.kind === "error") {
+      trace?.event("agent_error", {
+        agent: "opencode",
+        label,
+        stage,
+        sessionId: event.sessionId ?? observedSessionId,
+        error: event.message,
+        ...(event.errorType ? { errorType: event.errorType } : {}),
+        transport: event.transport,
+        ...context,
+      });
+      if (event.transport) {
+        trace?.event("agent_transport_error", {
+          agent: "opencode",
+          label,
+          stage,
+          sessionId: event.sessionId ?? observedSessionId,
+          error: event.message,
+          ...(event.errorType ? { errorType: event.errorType } : {}),
+          ...context,
+        });
+      }
+    }
+  });
   try {
     const result = await run("opencode", args, {
       cwd: input.cwd,
       env,
+      onData: (streamName, chunk) => {
+        if (streamName === "stdout") stream.feed(chunk);
+      },
     });
+    stream.flush();
+    const streamSummary = stream.summary();
+    observedSessionId = streamSummary.sessionId ?? observedSessionId;
     const stdoutArtifact = trace?.artifact(`agent/${label}.stdout.log`, result.stdout ?? "");
     const stderrArtifact = trace?.artifact(`agent/${label}.stderr.log`, result.stderr ?? "");
     const durationMs = Date.now() - startedAt;
@@ -582,41 +714,67 @@ export async function launchOpenCode(input: {
     trace?.event("agent_finished", {
       agent: "opencode",
       label,
-      stage: input.stage ?? "plan",
+      stage,
       model: input.model,
-      sessionId: input.sessionId ?? null,
+      sessionId: observedSessionId ?? null,
       exitCode: result.code,
       durationMs,
       stdoutBytes: Buffer.byteLength(result.stdout ?? ""),
       stderrBytes: Buffer.byteLength(result.stderr ?? ""),
+      steps: streamSummary.steps,
+      toolCalls: streamSummary.toolCalls,
+      toolCounts: streamSummary.toolCounts,
+      usage: streamSummary.usage,
+      ...(streamSummary.repeatedReads.length > 0
+        ? { repeatedReads: streamSummary.repeatedReads }
+        : {}),
+      ...(streamSummary.errors > 0 ? { errors: streamSummary.errors } : {}),
       ...(stdoutArtifact ? { stdoutPath: stdoutArtifact.file } : {}),
       ...(stderrArtifact ? { stderrPath: stderrArtifact.file } : {}),
       ...(outputTail ? { outputTail } : {}),
       ...(input.traceContext ?? {}),
     });
-    const transport = transportErrors(result);
+    const liveTransport = streamSummary.transportErrors;
+    const scannedTransport = transportErrors(result);
+    const transport =
+      liveTransport.count > 0
+        ? {
+            count: liveTransport.count,
+            patterns: [
+              ...new Set([
+                ...liveTransport.patterns,
+                ...(scannedTransport?.patterns ?? []),
+              ]),
+            ].sort(),
+          }
+        : scannedTransport;
     if (transport) {
       trace?.event("agent_transport_errors", {
         agent: "opencode",
         label,
-        stage: input.stage ?? "plan",
+        stage,
         model: input.model,
-        sessionId: input.sessionId ?? null,
+        sessionId: observedSessionId ?? null,
         exitCode: result.code,
         count: transport.count,
         patterns: transport.patterns,
+        recovered: result.code === 0,
+        liveDetected: liveTransport.count > 0,
         ...(outputTail ? { outputTail } : {}),
         ...(input.traceContext ?? {}),
       });
     }
-    return result;
+    return {
+      ...result,
+      ...(observedSessionId ? { sessionId: observedSessionId } : {}),
+    };
   } catch (err) {
     trace?.event("agent_crashed", {
       agent: "opencode",
       label,
-      stage: input.stage ?? "plan",
+      stage,
       model: input.model,
-      sessionId: input.sessionId ?? null,
+      sessionId: observedSessionId ?? null,
       durationMs: Date.now() - startedAt,
       error: err instanceof Error ? err.message : String(err),
       ...(input.traceContext ?? {}),
@@ -651,6 +809,76 @@ function transportErrors(
     count: matches.length,
     patterns: [...new Set(matches.map((item) => item.toLowerCase()))],
   };
+}
+
+function correlationHeaders(
+  runId: string | undefined,
+  stage: string,
+  label: string,
+  context: Record<string, unknown> | undefined,
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (runId) headers["x-helix-grow-run-id"] = runId;
+  if (stage) headers["x-helix-grow-phase"] = stage;
+  if (label) headers["x-helix-grow-label"] = label;
+  const fields: [string, string][] = [
+    ["attempt", "x-helix-grow-attempt"],
+    ["round", "x-helix-grow-round"],
+    ["batchIndex", "x-helix-grow-batch"],
+    ["experimentId", "x-helix-grow-experiment"],
+    ["gatewayRunId", "x-helix-grow-gateway-run"],
+  ];
+  for (const [field, header] of fields) {
+    const value = context?.[field];
+    if (typeof value === "string" || typeof value === "number") {
+      headers[header] = String(value);
+    }
+  }
+  return headers;
+}
+
+function withProviderHeaders(
+  providers: Record<string, unknown>,
+  headers: Record<string, string>,
+): Record<string, unknown> {
+  if (Object.keys(headers).length === 0) return providers;
+  const out: Record<string, unknown> = {};
+  for (const [id, value] of Object.entries(providers)) {
+    const provider = objectField(value);
+    if (Object.keys(provider).length === 0) {
+      out[id] = value;
+      continue;
+    }
+    const settings = objectField(provider.settings);
+    const existing = objectField(settings.headers);
+    out[id] = {
+      ...provider,
+      settings: {
+        ...settings,
+        headers: { ...existing, ...headers },
+      },
+    };
+  }
+  return out;
+}
+
+function providerBaseUrl(providers: Record<string, unknown>): string | null {
+  for (const value of Object.values(providers)) {
+    const provider = objectField(value);
+    for (const key of ["settings", "options"]) {
+      const section = objectField(provider[key]);
+      const url = section.baseURL ?? section.baseUrl;
+      if (typeof url === "string" && url.trim().length > 0) return url.trim();
+    }
+  }
+  return null;
+}
+
+function growTraceEndpoint(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/\/v1$/.test(trimmed)) return `${trimmed.slice(0, -3)}/trace`;
+  return `${trimmed}/trace`;
 }
 
 function objectField(value: unknown): Record<string, unknown> {

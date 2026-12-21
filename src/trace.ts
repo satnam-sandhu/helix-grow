@@ -28,10 +28,54 @@ export type RunTrace = {
   redact(...values: string[]): void;
   updateManifest(fields: TraceFields): void;
   finish(fields?: TraceFields): void;
+  attachRemote(input: { url: string; token: string }): void;
+  flushRemote(): Promise<void>;
   summary(): TraceSummary;
 };
 
 const MAX_DEPTH = 8;
+
+/** Selected deterministic/lifecycle events mirrored to engine Langfuse. */
+const REMOTE_EVENTS = new Set([
+  "run_started",
+  "run_finished",
+  "steps_planned",
+  "step_started",
+  "step_done",
+  "step_failed",
+  "step_skipped",
+  "plan_evidence_written",
+  "plan_accepted",
+  "plan_attempt_failed",
+  "plan_written",
+  "plan_resumed",
+  "plan_session",
+  "plan_only_complete",
+  "gateway_token_minted",
+  "agent_started",
+  "agent_session",
+  "agent_step",
+  "agent_error",
+  "agent_transport_error",
+  "agent_transport_errors",
+  "agent_finished",
+  "track_started",
+  "track_completed",
+  "track_stopped",
+  "batch_started",
+  "batch_verified",
+  "batch_validation_failed",
+  "batch_failed",
+  "batch_stopped",
+  "validation_completed",
+  "validation_script",
+  "init_complete",
+  "init_failed",
+  "verify_started",
+  "verify_plan_checks",
+  "verify_result",
+  "sync_complete",
+]);
 
 function traceDisabled(env: NodeJS.ProcessEnv): boolean {
   const flag = (env.GROW_TRACE ?? env.GROW_TRACE_ENABLED ?? "").trim().toLowerCase();
@@ -71,6 +115,7 @@ export function createRunTrace(input: {
   env?: NodeJS.ProcessEnv;
   runId?: string;
   metadata?: TraceFields;
+  fetchImpl?: typeof fetch;
 }): RunTrace {
   const env = input.env ?? process.env;
   const enabled = !traceDisabled(env);
@@ -83,6 +128,9 @@ export function createRunTrace(input: {
   const manifestFile = path.join(directory, "manifest.json");
   const secrets = new Set<string>(envSecrets(env));
   let finished = false;
+  let remote: { url: string; token: string } | null = null;
+  const remoteQueue: Record<string, unknown>[] = [];
+  const fetchImpl = input.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
 
   if (enabled) {
     try {
@@ -178,6 +226,10 @@ export function createRunTrace(input: {
           ...(sanitize(fields) as TraceFields),
         };
         fs.appendFileSync(eventsFile, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+        if (REMOTE_EVENTS.has(name)) {
+          remoteQueue.push(line);
+          if (remoteQueue.length > 2000) remoteQueue.splice(0, remoteQueue.length - 2000);
+        }
       } catch {
         // Tracing must never break the command.
       }
@@ -234,6 +286,29 @@ export function createRunTrace(input: {
         ...(sanitize(fields) as Record<string, unknown>),
       });
     },
+    attachRemote(input) {
+      if (!enabled || !input.url.trim() || !input.token.trim()) return;
+      trace.redact(input.token);
+      remote = { url: input.url.trim(), token: input.token.trim() };
+    },
+    async flushRemote() {
+      if (!enabled || !remote || remoteQueue.length === 0) return;
+      const batch = remoteQueue.splice(0, remoteQueue.length);
+      const target = remote;
+      try {
+        await fetchImpl(target.url, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${target.token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ events: batch }),
+        });
+      } catch {
+        // Remote trace forwarding must never break or delay a command.
+      }
+    },
     summary() {
       return { runId, directory, eventsFile, manifestFile };
     },
@@ -264,6 +339,8 @@ export function noopRunTrace(): RunTrace {
     redact() {},
     updateManifest() {},
     finish() {},
+    attachRemote() {},
+    async flushRemote() {},
     summary() {
       return { ...summary };
     },

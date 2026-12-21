@@ -153,10 +153,19 @@ append-only trace under `.helix/grow-runs/<run-id>/`:
 - `events.jsonl` — timestamped structured events: steps, gateway tokens, batches,
   OpenCode starts/exits, deterministic validation checks, coverage/checkpoint saves,
   and final status
+- Live OpenCode `--format json` events: `agent_session`, `agent_tool`, `agent_text`,
+  `agent_step`, `agent_error`, and transport retry/error telemetry stream into
+  `events.jsonl` while the agent is still running; plan-stage session ids are saved
+  as `planSessionId` in `manifest.json`
 - `prompts/` — exact prompts sent to OpenCode (plan attempts and track batches)
 - `agent/` — raw OpenCode stdout/stderr per attempt
 - `validation/` — changed files, coverage/missing events, check records, script
   command/exit/duration/output logs, and final validation results
+
+OpenCode provider configs carry `x-helix-grow-*` correlation headers (run id,
+phase, label, round/batch/attempt); the engine proxy records them on every
+Langfuse generation and accepts batched CLI trace events at `/grow/proxy/trace`
+so deterministic validation events and LLM calls share one run trace.
 
 Secrets are redacted before writing; artifacts are created with mode `0600`.
 `--json` responses include `trace: { runId, directory, eventsFile, manifestFile }`.

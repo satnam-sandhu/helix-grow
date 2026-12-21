@@ -1683,6 +1683,64 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
     path.join(root, "package.json"),
     JSON.stringify({ name: "app", scripts: { lint: "eslint ." } }),
   );
+  const remoteTracePosts = [];
+  const baseFetch = readyFetch(mePayload());
+  const fetchImpl = async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/grow/proxy/trace")) {
+      remoteTracePosts.push({
+        auth: new Headers(init?.headers).get("authorization"),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return json({ ok: true, recorded: 1 });
+    }
+    return baseFetch(url, init);
+  };
+  let planConfig = null;
+  const planJson = [
+    JSON.stringify({
+      type: "step_start",
+      sessionID: "ses_plan_live_123",
+      part: { type: "step-start" },
+    }),
+    JSON.stringify({
+      type: "tool_use",
+      sessionID: "ses_plan_live_123",
+      part: {
+        id: "call_plan_1",
+        type: "tool",
+        tool: "read",
+        state: {
+          status: "completed",
+          input: { path: "src/app.ts", offset: 1, limit: 20 },
+          time: { start: 1000, end: 1100 },
+        },
+      },
+    }),
+    JSON.stringify({
+      type: "text",
+      sessionID: "ses_plan_live_123",
+      part: { type: "text", text: "Plan drafted." },
+    }),
+    JSON.stringify({
+      type: "step_finish",
+      sessionID: "ses_plan_live_123",
+      part: {
+        type: "step-finish",
+        reason: "stop",
+        cost: 0,
+        tokens: { input: 100, output: 20, reasoning: 3, cache: { read: 40, write: 0 } },
+      },
+    }),
+    JSON.stringify({
+      type: "error",
+      sessionID: "ses_plan_live_123",
+      error: {
+        type: "provider.transport",
+        message: "Connection lost while reading the response: ECONNRESET",
+      },
+    }),
+  ].join("\n") + "\n";
   const io = capture();
   const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
     io: io.io,
@@ -1692,16 +1750,19 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
       GROW_TRACK_BATCH_SIZE: "1",
       HELIX_OWN_SECRET_TOKEN: "env-secret-token-value",
     },
-    fetchImpl: readyFetch(mePayload()),
+    fetchImpl,
     lookupBin: async (name) =>
       name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
     spawnCommand: async (command, args, options) => {
       if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
       if (command === "opencode" && planPrompt(args)) {
+        planConfig = JSON.parse(fs.readFileSync(options.env.OPENCODE_CONFIG, "utf8"));
         writeDraft(options.cwd);
+        options.onData?.("stdout", planJson.slice(0, 120));
+        options.onData?.("stdout", planJson.slice(120));
         return {
           code: 0,
-          stdout: "plan log hx_run_testtoken env-secret-token-value\nprovider.transport ECONNRESET\n",
+          stdout: `${planJson}plan log hx_run_testtoken env-secret-token-value\nprovider.transport ECONNRESET\n`,
           stderr: "",
         };
       }
@@ -1732,6 +1793,12 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
     "plan_evidence_written",
     "gateway_token_minted",
     "agent_started",
+    "agent_session",
+    "agent_tool",
+    "agent_text",
+    "agent_step",
+    "agent_error",
+    "agent_transport_error",
     "agent_finished",
     "agent_transport_errors",
     "track_started",
@@ -1756,6 +1823,40 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
   );
   assert.ok(planAgent);
   assert.match(fs.readFileSync(planAgent.promptPath, "utf8"), /grow-evidence\.md/);
+  const planSession = events.find((event) => event.event === "agent_session");
+  assert.ok(planSession);
+  assert.equal(planSession.sessionId, "ses_plan_live_123");
+  const planTool = events.find((event) => event.event === "agent_tool");
+  assert.ok(planTool);
+  assert.equal(planTool.tool, "read");
+  assert.equal(planTool.path, "src/app.ts");
+  assert.equal(planTool.durationMs, 100);
+  assert.equal(events.some((event) => event.event === "agent_text"), true);
+  assert.equal(events.some((event) => event.event === "agent_step"), true);
+  const liveError = events.find((event) => event.event === "agent_transport_error");
+  assert.ok(liveError);
+  assert.match(liveError.error, /ECONNRESET/);
+  const planFinished = events.find(
+    (event) => event.event === "agent_finished" && event.stage === "plan",
+  );
+  assert.ok(planFinished);
+  assert.equal(planFinished.sessionId, "ses_plan_live_123");
+  assert.equal(planFinished.steps, 1);
+  assert.equal(planFinished.toolCalls, 1);
+  assert.equal(planFinished.usage.cacheRead, 40);
+  assert.equal(transport.liveDetected, true);
+  assert.equal(planConfig.providers.anthropic.settings.headers["x-helix-grow-run-id"], body.trace.runId);
+  assert.equal(planConfig.providers.anthropic.settings.headers["x-helix-grow-phase"], "plan");
+  assert.equal(planConfig.providers.anthropic.settings.headers["x-helix-grow-label"], "plan-attempt-1");
+  assert.equal(planConfig.providers.anthropic.settings.headers["x-helix-grow-attempt"], "1");
+  assert.ok(remoteTracePosts.length >= 1);
+  assert.equal(remoteTracePosts[0].auth, "Bearer hx_run_testtoken");
+  const remoteEventNames = remoteTracePosts.flatMap((post) =>
+    post.body.events.map((event) => event.event),
+  );
+  assert.equal(remoteEventNames.includes("agent_session"), true);
+  assert.equal(remoteEventNames.includes("validation_completed"), true);
+  assert.equal(remoteEventNames.includes("plan_evidence_written"), true);
   const trackAgent = events.find(
     (event) => event.event === "agent_started" && event.stage === "track",
   );
@@ -1800,6 +1901,7 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
   assert.equal(manifest.planHash, body.planHash);
   assert.equal(manifest.model, "anthropic/claude-sonnet-4-6");
   assert.equal(manifest.outcome, "completed");
+  assert.equal(manifest.planSessionId, "ses_plan_live_123");
   assert.ok(manifest.finishedAt);
 
   const files = [];
