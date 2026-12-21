@@ -1027,6 +1027,42 @@ test("planBrief asks for canonical concepts, property concepts and identity maps
   assert.match(prompt, /entityType/);
 });
 
+test("completePlan normalizes concept synonyms to canonical engine ids", () => {
+  const plan = completePlan({
+    planTier: "free",
+    projectId: "proj_synonym",
+    projectName: "Nitro Stack",
+    answers: { aha_moment: "sees the chat answer" },
+    journey: { projects: [{ framework: "next", root: ".", ends: { "/chat": [["/", "/chat"]] } }] },
+    model: {
+      summary: "Normalize session_start to the canonical session concept.",
+      ahaEnds: ["/chat"],
+      events: [
+        { name: "opened_app", route: "/", why: "Start.", concept: "session_start" },
+        { name: "saw_answer", route: "/chat", why: "Answer.", concept: "session_end" },
+      ],
+      funnels: [
+        {
+          bucket: "activation",
+          label: "Open to answer",
+          steps: [
+            { event: "opened_app", label: "Open", role: "entry", concept: "session_start" },
+            { event: "saw_answer", label: "See", role: "aha", concept: "session" },
+          ],
+        },
+      ],
+      propertyConcepts: [
+        { event: "saw_answer", property: "duration_ms", concept: "session_start" },
+      ],
+    },
+  });
+  assert.equal(plan.events[0].concept, "session");
+  assert.equal(plan.events[1].concept, "session");
+  assert.equal(plan.funnels[0].steps[0].concept, "session");
+  assert.equal(plan.funnels[0].steps[1].concept, "session");
+  assert.equal(plan.propertyConcepts[0].concept, "session");
+});
+
 test("a drifted model plan is normalized before strict validation", () => {
   const plan = completePlan({
     mode: "migrate",

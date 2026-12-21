@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { formatRepoEvidence, type RepoEvidence } from "./repo-scan.js";
 import {
-  isSemanticConcept,
+  canonicalSemanticConcept,
   isSemanticEntityType,
   SEMANTIC_CONCEPT_IDS,
   SEMANTIC_ENTITY_TYPES,
@@ -396,11 +396,12 @@ function normalizeModelEvent(
   const why = nonEmptyString(row.why) || nonEmptyString(row.description);
   const concepts = Array.isArray(row.concepts) ? row.concepts : [];
   const concept =
-    nonEmptyString(row.concept) ||
-    concepts.find(
-      (value): value is string =>
-        typeof value === "string" && isSemanticConcept(value.trim()),
-    )?.trim() ||
+    canonicalSemanticConcept(nonEmptyString(row.concept)) ||
+    concepts
+      .map((value) =>
+        typeof value === "string" ? canonicalSemanticConcept(value) : undefined,
+      )
+      .find((value): value is string => Boolean(value)) ||
     "";
   const entityTypes = Array.isArray(row.entityTypes) ? row.entityTypes : [];
   const entityType =
@@ -428,7 +429,7 @@ function normalizeModelEvent(
       : {}),
     ...(outcome ? { outcome } : {}),
     ...(nonEmptyString(row.action) ? { action: nonEmptyString(row.action) } : {}),
-    ...(concept && isSemanticConcept(concept) ? { concept } : {}),
+    ...(concept && canonicalSemanticConcept(concept) ? { concept } : {}),
     ...(entityType && isSemanticEntityType(entityType) ? { entityType } : {}),
     ...(row.hints !== undefined ? { hints: row.hints } : {}),
     ...(row.evidence !== undefined ? { evidence: row.evidence } : {}),
@@ -519,6 +520,12 @@ export function completePlan(input: {
   for (const funnel of parsed.funnels) {
     for (let index = 0; index < funnel.steps.length; index += 1) {
       const step = funnel.steps[index];
+      if (typeof step.concept === "string" && step.concept.trim().length > 0) {
+        const canonical = canonicalSemanticConcept(step.concept);
+        if (canonical && canonical !== step.concept) {
+          funnel.steps[index] = { ...step, concept: canonical };
+        }
+      }
       const eventConcept = eventConceptByName.get(step.event);
       if (eventConcept && step.concept && step.concept !== eventConcept) {
         funnel.steps[index] = { ...step, concept: eventConcept };
@@ -1013,7 +1020,8 @@ function parseUnmappedConcepts(value: unknown): PlanUnmappedConcept[] {
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    const concept = nonEmptyString(row.concept ?? row.concept_id);
+    const rawConcept = nonEmptyString(row.concept ?? row.concept_id);
+    const concept = rawConcept ? (canonicalSemanticConcept(rawConcept) ?? rawConcept) : "";
     if (!concept || seen.has(concept)) continue;
     seen.add(concept);
     const reason =
@@ -1236,7 +1244,8 @@ function propertyConceptsFromModel(model: ModelPlan): PlanPropertyConcept[] {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
     const property = typeof row.property === "string" ? row.property.trim() : "";
-    const concept = typeof row.concept === "string" ? row.concept.trim() : "";
+    const rawConcept = typeof row.concept === "string" ? row.concept.trim() : "";
+    const concept = rawConcept ? (canonicalSemanticConcept(rawConcept) ?? rawConcept) : "";
     if (!property || !concept) continue;
     const event = typeof row.event === "string" ? row.event.trim() : "";
     const unit = typeof row.unit === "string" ? row.unit.trim() : "";

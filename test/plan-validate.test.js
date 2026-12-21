@@ -355,6 +355,21 @@ test("unknown concepts, entity types, and conflicting step concepts are rejected
   const validEntityOnly = validatePlan(entityWithoutConcept);
   assert.equal(validEntityOnly.ok, true);
   assert.deepEqual(validEntityOnly.errors, []);
+
+  const synonym = strongPlan();
+  synonym.events[0].concept = "session_start";
+  const rejectedSynonym = validatePlan(synonym);
+  assert.equal(rejectedSynonym.ok, false);
+  assert.ok(
+    rejectedSynonym.errors.some((error) =>
+      /session_start.*synonym.*canonical concept "session".*use "session"/.test(error),
+    ),
+  );
+
+  const canonicalSession = strongPlan();
+  canonicalSession.events[0].concept = "session";
+  const acceptedCanonical = validatePlan(canonicalSession);
+  assert.equal(acceptedCanonical.ok, true, acceptedCanonical.errors.join("\n"));
 });
 
 test("semantic property concepts and identity maps reject unknown values and duplicates", () => {

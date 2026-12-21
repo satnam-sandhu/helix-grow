@@ -138,9 +138,42 @@ the repository for existing analytics or experiment instrumentation.
 - The plan covers every journey, including use after the aha moment, and
   classifies each funnel as activation, acquisition, or monetization.
 - The plan and each later step are checkpoints in the repository, so a second
-  `grow init` continues after the last finished step.
+  `grow init` continues after the last finished step. Verified events are
+  checkpointed as soon as their tracking calls exist in source, even if lint or
+  the time budget stops the run, and resume seeds coverage from source too.
 - `grow sync` re-pushes the saved journey map and funnels without running
   OpenCode.
+
+### Implementation speed and validation
+
+- Approved events are batched by action family into batches of **25** by default
+  instead of 10, and one OpenCode session continues across batches (and across
+  resumes) so later batches reuse prior repository context.
+- Intermediate batches run the changed-file snapshot, syntax check, and
+  deterministic coverage check. `typecheck`, `lint`, `build`, and `test` run
+  once at final validation, so a full-repo `eslint .` does not run after every
+  batch.
+- Track progress records `trackedEvents` (verified in source) separately from
+  `validatedEvents` (passed full validation). A time-budget stop leaves a
+  resumable checkpoint and reports `track.outcome: "partial"` when work
+  progressed.
+- Plans can only use canonical engine concept IDs; concept synonyms such as
+  `session_start` (canonical `session`) are normalized while drafting and
+  rejected during validation before `--apply` can reach funnel upload.
+
+Override limits per run with environment variables or a
+`.helix/grow-policy.json` overlay under `gates.track`:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GROW_TRACK_BATCH_SIZE` | `25` | Events per OpenCode batch |
+| `GROW_TRACK_MAX_ROUNDS` | `3` | Tracking rounds |
+| `GROW_TRACK_MAX_STALLED_ROUNDS` | `2` | Rounds without progress before stopping |
+| `GROW_TRACK_MAX_EVENT_ATTEMPTS` | `3` | Attempts per event |
+| `GROW_TRACK_MAX_OPENCODE_FAILURES` | `2` | Consecutive OpenCode failures before stopping |
+| `GROW_TRACK_MAX_MS` | `2700000` (45 min) | Wall-clock budget per run |
+| `GROW_TRACK_BATCH_SCRIPTS` | empty | Comma-separated package scripts after each batch |
+| `GROW_TRACK_FINAL_SCRIPTS` | `typecheck,lint,build,test` | Comma-separated final validation scripts |
 
 The funnel upload is one `POST /projects/<id>/grow/funnels` with `source`,
 `funnels`, every planned event name in `events`, and the activation value events

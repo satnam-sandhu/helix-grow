@@ -36,6 +36,10 @@ export type PolicyGates = {
     maxEventAttempts: number;
     maxOpenCodeFailures: number;
     maxDurationMs: number;
+    /** Package scripts run after every intermediate batch (default: none). */
+    batchValidationScripts: string[];
+    /** Package scripts run once before declaring track complete. */
+    finalValidationScripts: string[];
   };
 };
 
@@ -285,6 +289,18 @@ function validateGatesShape(
       if (track[key] !== undefined) {
         if (typeof track[key] !== "number" || !Number.isFinite(track[key])) {
           fail(`gates.track.${key} must be a number.`);
+        }
+      }
+    }
+    for (const key of ["batchValidationScripts", "finalValidationScripts"] as const) {
+      if (track[key] !== undefined) {
+        if (!Array.isArray(track[key])) {
+          fail(`gates.track.${key} must be an array.`);
+        }
+        for (const name of track[key] as unknown[]) {
+          if (typeof name !== "string" || name.trim().length === 0) {
+            fail(`gates.track.${key} must contain non-empty strings.`);
+          }
         }
       }
     }

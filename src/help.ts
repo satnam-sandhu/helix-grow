@@ -62,4 +62,14 @@ grow login opens the Helix sign-in page, then listens on 127.0.0.1 for the redir
 The session is stored in ~/.helix/grow.json (mode 600) and refreshed automatically.
 
 Commands talk to the cloud engine (https://helix-engine.wekan.company) and grow init points the Cauldron SDK at cloud ingest (https://helix-cauldron-ingest.wekan.company). For local development pass --api-url http://localhost:8000 or set HELIX_API_URL; a loopback host is never saved as the default. The installed SDK reads CAULDRON_HOST, and createClient({ key, host }) overrides it per call. HELIX_CAULDRON_SDK_SPEC overrides the pinned helix-cauldron version.
+
+Track limits and validation (environment overrides; policy overlays under gates.track also work):
+  GROW_TRACK_BATCH_SIZE             Events per OpenCode batch (default 25)
+  GROW_TRACK_MAX_ROUNDS             Tracking rounds (default 3)
+  GROW_TRACK_MAX_STALLED_ROUNDS     Rounds without progress before stopping (default 2)
+  GROW_TRACK_MAX_EVENT_ATTEMPTS     Attempts per event (default 3)
+  GROW_TRACK_MAX_OPENCODE_FAILURES  Consecutive OpenCode failures before stopping (default 2)
+  GROW_TRACK_MAX_MS                 Wall-clock budget in milliseconds (default 2700000 = 45 min)
+  GROW_TRACK_BATCH_SCRIPTS          Comma-separated package scripts after each batch (default none)
+  GROW_TRACK_FINAL_SCRIPTS          Comma-separated final scripts (default typecheck,lint,build,test)
 `;

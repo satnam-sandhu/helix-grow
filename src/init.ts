@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -488,6 +489,11 @@ export async function captureSpawn(
 /** Child processes stay off the terminal. The step checklist is the UI. */
 export const defaultSpawn = captureSpawn;
 
+/** Deterministic OpenCode session id shape (`ses_...`) for one implementation run. */
+export function newOpenCodeSessionId(): string {
+  return `ses_grow_${crypto.randomBytes(12).toString("hex")}`;
+}
+
 export async function launchOpenCode(input: {
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -499,6 +505,8 @@ export async function launchOpenCode(input: {
   prompt: string;
   stage?: LaunchStage;
   planFile?: string;
+  /** Continue one OpenCode session across batches (creates it if absent). */
+  sessionId?: string;
   spawnCommand?: SpawnCommand;
 }): Promise<SpawnResult> {
   const run = input.spawnCommand ?? defaultSpawn;
@@ -527,8 +535,11 @@ export async function launchOpenCode(input: {
   };
   for (const name of input.clearEnv ?? []) delete env[name];
   env[input.apiKeyEnv] = input.token;
+  const args = ["run", "--standalone", "--auto", "--model", input.model];
+  if (input.sessionId) args.push("--session", input.sessionId);
+  args.push(input.prompt);
   try {
-    return await run("opencode", ["run", "--standalone", "--auto", "--model", input.model, input.prompt], {
+    return await run("opencode", args, {
       cwd: input.cwd,
       env,
     });

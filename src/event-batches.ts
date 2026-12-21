@@ -5,6 +5,9 @@ export type PlanEventBatch = {
   events: PlanEvent[];
 };
 
+/** Default events per OpenCode implementation batch. */
+export const DEFAULT_TRACK_BATCH_SIZE = 25;
+
 const OUTCOME_SUFFIX =
   /_(started|attempted|attempt|failed|failure|succeeded|success|completed|complete|finished|abandoned|cancelled|canceled|exceeded|timeout|errored|error|rejected|denied|stopped)$/i;
 
@@ -25,7 +28,7 @@ function familyOf(base: string): string {
 }
 
 /**
- * Partition approved plan events by surface/action family into small batches.
+ * Partition approved plan events by surface/action family into batches.
  * - Events sharing an action base (attempt/success/failure triplets) are one
  *   indivisible unit.
  * - Units keep their family together and are greedily packed up to
@@ -36,7 +39,7 @@ export function partitionPlanEvents(
   events: readonly PlanEvent[],
   options: { maxBatchSize?: number } = {},
 ): PlanEventBatch[] {
-  const max = Math.max(1, Math.floor(options.maxBatchSize ?? 10));
+  const max = Math.max(1, Math.floor(options.maxBatchSize ?? DEFAULT_TRACK_BATCH_SIZE));
   const units: { base: string; family: string; order: number; events: PlanEvent[] }[] = [];
   const byBase = new Map<string, (typeof units)[number]>();
   events.forEach((event, index) => {

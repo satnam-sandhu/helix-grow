@@ -51,6 +51,14 @@ const SKIP_DIRS = new Set([
 const MAX_FILES = 3000;
 const MAX_OUTPUT_TAIL = 2000;
 
+export const DEFAULT_BATCH_SCRIPTS: readonly string[] = ["typecheck", "lint"];
+export const DEFAULT_FINAL_SCRIPTS: readonly string[] = [
+  "typecheck",
+  "lint",
+  "build",
+  "test",
+];
+
 /** Snapshot application source content hashes before an OpenCode pass. */
 export function snapshotSourceFiles(dir: string): SourceSnapshot {
   const snapshot: SourceSnapshot = {};
@@ -268,7 +276,11 @@ export async function runValidationScripts(input: {
   return failures;
 }
 
-/** Per-batch ladder: changed-file check -> syntax -> coverage -> typecheck/lint. */
+/**
+ * Per-batch ladder: changed-file check -> syntax -> coverage -> scripts.
+ * `scripts` defaults to typecheck/lint for direct callers; the track loop
+ * passes an empty list so full-repo lint/typecheck run once at final validation.
+ */
 export async function validateBatch(input: {
   dir: string;
   env: NodeJS.ProcessEnv;
@@ -278,6 +290,8 @@ export async function validateBatch(input: {
   alreadyCovered?: boolean;
   /** Repo-wide verification has no before/after edit window; skip that check. */
   skipChangedFileCheck?: boolean;
+  /** Package scripts to run after coverage passes. Empty skips script execution. */
+  scripts?: readonly string[];
 }): Promise<ValidationResult> {
   const after = snapshotSourceFiles(input.dir);
   const changedFiles = changedSourceFiles(input.before, after);
@@ -311,14 +325,17 @@ export async function validateBatch(input: {
       changedFiles,
     };
   }
-  const scripts = await runValidationScripts({
-    dir: input.dir,
-    env: input.env,
-    spawnCommand: input.spawnCommand,
-    scripts: ["typecheck", "lint"],
-  });
-  if (scripts.length > 0) {
-    return { ok: false, failures: scripts, changedFiles };
+  const configuredScripts = input.scripts ?? DEFAULT_BATCH_SCRIPTS;
+  if (configuredScripts.length > 0) {
+    const scripts = await runValidationScripts({
+      dir: input.dir,
+      env: input.env,
+      spawnCommand: input.spawnCommand,
+      scripts: configuredScripts,
+    });
+    if (scripts.length > 0) {
+      return { ok: false, failures: scripts, changedFiles };
+    }
   }
   return { ok: true, failures: [], changedFiles };
 }
@@ -332,10 +349,14 @@ export async function validateFinalScripts(input: {
   env: NodeJS.ProcessEnv;
   spawnCommand: SpawnCommand;
   includeBatchScripts?: boolean;
+  /** Explicit script order. Overrides includeBatchScripts when present. */
+  scripts?: readonly string[];
 }): Promise<ValidationFailure[]> {
-  const scripts = input.includeBatchScripts
-    ? ["typecheck", "lint", "build", "test"]
-    : ["build", "test"];
+  const scripts =
+    input.scripts ??
+    (input.includeBatchScripts
+      ? DEFAULT_FINAL_SCRIPTS
+      : ["build", "test"]);
   return runValidationScripts({
     dir: input.dir,
     env: input.env,

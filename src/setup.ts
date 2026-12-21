@@ -48,6 +48,8 @@ export type Prepared = {
   journey: JourneyRead | null;
   completed: InstrumentStep[];
   trackedEvents: string[];
+  validatedEvents: string[];
+  opencodeSessionId: string | null;
   resumed: boolean;
 };
 
@@ -415,14 +417,28 @@ export async function prepareSetup(input: {
   writePlan(dir, plan);
   const completed: InstrumentStep[] = ["plan"];
   const trackedEvents: string[] = [];
+  const validatedEvents: string[] = [];
   saveInstrumentation(dir, {
     projectId: selected.project.id,
     completed,
     journey,
     trackedEvents,
+    validatedEvents,
     planHash: plan.planHash ?? null,
+    opencodeSessionId: null,
   });
-  return { dir, config, client, plan, journey, completed, trackedEvents, resumed: false };
+  return {
+    dir,
+    config,
+    client,
+    plan,
+    journey,
+    completed,
+    trackedEvents,
+    validatedEvents,
+    opencodeSessionId: null,
+    resumed: false,
+  };
 }
 
 async function chooseMigration(
@@ -459,10 +475,14 @@ async function resumePlan(input: {
   journey: JourneyRead | null;
   completed: InstrumentStep[];
   trackedEvents: string[];
+  validatedEvents: string[];
+  opencodeSessionId: string | null;
   resumed: boolean;
 }> {
   const stored = readInstrumentation(input.dir, input.projectId);
   const trackedEvents = stored?.trackedEvents ?? [];
+  const validatedEvents = stored?.validatedEvents ?? [];
+  const opencodeSessionId = stored?.opencodeSessionId ?? null;
   let completed: InstrumentStep[] = stored ? [...stored.completed] : ["plan"];
   if (!completed.includes("plan")) completed = ["plan", ...completed];
   let journey = stored?.journey ?? null;
@@ -478,6 +498,8 @@ async function resumePlan(input: {
     completed,
     journey,
     trackedEvents,
+    validatedEvents,
+    opencodeSessionId,
     planHash: input.plan.planHash ?? null,
   });
   if (!input.quiet) {
@@ -495,7 +517,15 @@ async function resumePlan(input: {
   });
   view.skip("map", "Already approved");
   view.skip("draft", "Already approved");
-  return { plan: input.plan, journey, completed, trackedEvents, resumed: true };
+  return {
+    plan: input.plan,
+    journey,
+    completed,
+    trackedEvents,
+    validatedEvents,
+    opencodeSessionId,
+    resumed: true,
+  };
 }
 
 async function loadStoredJourney(client: HelixClient, projectId: string): Promise<JourneyRead | null> {

@@ -86,12 +86,14 @@ export const DEFAULT_POLICY: Policy = {
     doNotInventRequirements: true,
     requireOutcomeTracking: true,
     track: {
-      batchSize: 10,
+      batchSize: 25,
       maxRounds: 3,
       maxStalledRounds: 2,
       maxEventAttempts: 3,
       maxOpenCodeFailures: 2,
       maxDurationMs: 2700000,
+      batchValidationScripts: [],
+      finalValidationScripts: ["typecheck", "lint", "build", "test"],
     },
   },
 };

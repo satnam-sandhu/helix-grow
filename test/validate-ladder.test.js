@@ -190,6 +190,30 @@ test("validateBatch skips absent scripts and never spawns", async () => {
   assert.equal(calls.length, 0);
 });
 
+test("validateBatch can skip repo scripts so intermediate batches stay cheap", async () => {
+  const root = tempRepo({
+    name: "app",
+    scripts: { typecheck: "tsc --noEmit", lint: "eslint ." },
+  });
+  writeSource(root, "trackEvent('opened_app', {});\n");
+  const before = snapshotSourceFiles(root);
+  const calls = [];
+  const result = await validateBatch({
+    dir: root,
+    env: {},
+    spawnCommand: async (command, args) => {
+      calls.push([command, ...args]);
+      return { code: 0 };
+    },
+    events: [{ name: "opened_app" }],
+    before,
+    alreadyCovered: true,
+    scripts: [],
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, []);
+});
+
 test("validateFinalScripts runs build then test and short-circuits on failure", async () => {
   const root = tempRepo({
     name: "app",
@@ -221,6 +245,35 @@ test("validateFinalScripts runs build then test and short-circuits on failure", 
   });
   assert.deepEqual(passed, []);
   assert.deepEqual(order, [
+    ["npm", "run", "build", "--silent"],
+    ["npm", "run", "test", "--silent"],
+  ]);
+});
+
+test("validateFinalScripts runs explicit typecheck, lint, build, and test in order", async () => {
+  const root = tempRepo({
+    name: "app",
+    scripts: {
+      typecheck: "tsc --noEmit",
+      lint: "eslint .",
+      build: "vite build",
+      test: "node --test",
+    },
+  });
+  const order = [];
+  const failures = await validateFinalScripts({
+    dir: root,
+    env: {},
+    spawnCommand: async (command, args) => {
+      order.push([command, ...args]);
+      return { code: 0 };
+    },
+    scripts: ["typecheck", "lint", "build", "test"],
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(order, [
+    ["npm", "run", "typecheck", "--silent"],
+    ["npm", "run", "lint", "--silent"],
     ["npm", "run", "build", "--silent"],
     ["npm", "run", "test", "--silent"],
   ]);

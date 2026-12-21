@@ -28,12 +28,14 @@ test("default policy carries the planning v2 gates and playbooks", () => {
   assert.equal(policy.gates.doNotInventRequirements, true);
   assert.equal(policy.gates.requireOutcomeTracking, true);
   assert.deepEqual(policy.gates.track, {
-    batchSize: 10,
+    batchSize: 25,
     maxRounds: 3,
     maxStalledRounds: 2,
     maxEventAttempts: 3,
     maxOpenCodeFailures: 2,
     maxDurationMs: 2700000,
+    batchValidationScripts: [],
+    finalValidationScripts: ["typecheck", "lint", "build", "test"],
   });
   assert.ok(policy.routing.rules.length >= 5);
 });
@@ -107,6 +109,37 @@ test("missing signals evaluate as false in routing rules", () => {
   const policy = defaultPolicy();
   const route = routePolicy({ sourceReadable: true }, policy);
   assert.equal(route.playbook, "instrumentation");
+});
+
+test("resolvePolicy supports track validation script overlays", () => {
+  const home = temp();
+  const project = temp();
+  fs.mkdirSync(path.join(project, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(project, ".helix/grow-policy.json"),
+    JSON.stringify({
+      gates: {
+        track: {
+          batchSize: 30,
+          batchValidationScripts: ["lint"],
+          finalValidationScripts: ["typecheck", "build"],
+        },
+      },
+    }),
+  );
+  const resolved = resolvePolicy(project, { homeDir: home });
+  assert.equal(resolved.gates.track.batchSize, 30);
+  assert.deepEqual(resolved.gates.track.batchValidationScripts, ["lint"]);
+  assert.deepEqual(resolved.gates.track.finalValidationScripts, ["typecheck", "build"]);
+
+  fs.writeFileSync(
+    path.join(project, ".helix/grow-policy.json"),
+    JSON.stringify({ gates: { track: { batchValidationScripts: "lint" } } }),
+  );
+  assert.throws(
+    () => resolvePolicy(project, { homeDir: home }),
+    /batchValidationScripts must be an array/,
+  );
 });
 
 test("resolvePolicy layers packaged, user, and project overlays with deep merge", () => {

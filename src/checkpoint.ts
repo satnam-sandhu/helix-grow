@@ -33,8 +33,12 @@ export type SavedRun = {
   gatewayRunId?: string;
   /** Approved plan event names already verified in application source. */
   trackedEvents?: string[];
+  /** Approved event names that passed full repo validation. */
+  validatedEvents?: string[];
   /** Hash of the approved plan written with this run. */
   planHash?: string;
+  /** OpenCode session continued across implementation batches. */
+  opencodeSessionId?: string;
 };
 
 type CheckpointFile = { runs: SavedRun[] };
@@ -48,7 +52,9 @@ export function readInstrumentation(
   journey: JourneyRead | null;
   completed: InstrumentStep[];
   trackedEvents: string[];
+  validatedEvents: string[];
   planHash: string | null;
+  opencodeSessionId: string | null;
 } | null {
   const run = readRun(dir, "instrumentation", INSTRUMENT_ID);
   if (!run || run.projectId !== projectId) return null;
@@ -56,7 +62,9 @@ export function readInstrumentation(
     journey: journeyFrom(run),
     completed: run.completed,
     trackedEvents: run.trackedEvents ?? [],
+    validatedEvents: run.validatedEvents ?? [],
     planHash: run.planHash ?? null,
+    opencodeSessionId: run.opencodeSessionId ?? null,
   };
 }
 
@@ -67,12 +75,22 @@ export function saveInstrumentation(
     completed: InstrumentStep[];
     journey?: JourneyRead | null;
     trackedEvents?: string[];
+    validatedEvents?: string[];
     planHash?: string | null;
+    opencodeSessionId?: string | null;
   },
 ): void {
   const completed = INSTRUMENT_STEPS.filter((step) => input.completed.includes(step));
   const existing = readRun(dir, "instrumentation", INSTRUMENT_ID);
   const planHash = input.planHash ?? existing?.planHash;
+  const trackedEvents =
+    input.trackedEvents !== undefined ? input.trackedEvents : existing?.trackedEvents;
+  const validatedEvents =
+    input.validatedEvents !== undefined ? input.validatedEvents : existing?.validatedEvents;
+  const opencodeSessionId =
+    input.opencodeSessionId !== undefined
+      ? input.opencodeSessionId
+      : existing?.opencodeSessionId;
   const run: SavedRun = {
     implementation: "instrumentation",
     id: INSTRUMENT_ID,
@@ -82,11 +100,18 @@ export function saveInstrumentation(
   if (input.journey) {
     run.journeyDocument = input.journey.document;
     run.journeyBrief = input.journey.brief;
+  } else if (existing?.journeyDocument !== undefined) {
+    run.journeyDocument = existing.journeyDocument;
+    if (typeof existing.journeyBrief === "string") run.journeyBrief = existing.journeyBrief;
   }
-  if (input.trackedEvents && input.trackedEvents.length > 0) {
-    run.trackedEvents = [...new Set(input.trackedEvents)];
+  if (trackedEvents && trackedEvents.length > 0) {
+    run.trackedEvents = [...new Set(trackedEvents)];
+  }
+  if (validatedEvents && validatedEvents.length > 0) {
+    run.validatedEvents = [...new Set(validatedEvents)];
   }
   if (planHash) run.planHash = planHash;
+  if (opencodeSessionId) run.opencodeSessionId = opencodeSessionId;
   writeRun(dir, run);
 }
 
@@ -223,6 +248,16 @@ function normalizeRun(value: unknown): SavedRun | null {
       .map((item) => item.trim())
       .filter(Boolean))];
     if (events.length > 0) saved.trackedEvents = events;
+  }
+  if (Array.isArray(run.validatedEvents)) {
+    const events = [...new Set(run.validatedEvents
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean))];
+    if (events.length > 0) saved.validatedEvents = events;
+  }
+  if (typeof run.opencodeSessionId === "string" && run.opencodeSessionId.trim()) {
+    saved.opencodeSessionId = run.opencodeSessionId.trim();
   }
   return saved;
 }

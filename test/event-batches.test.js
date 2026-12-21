@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { eventActionBase, partitionPlanEvents } from "../dist/event-batches.js";
+import {
+  DEFAULT_TRACK_BATCH_SIZE,
+  eventActionBase,
+  partitionPlanEvents,
+} from "../dist/event-batches.js";
 
 function event(name) {
   return { name, route: "/x", journey: "j", why: "w" };
 }
+
+test("default batch size is large enough to cut OpenCode cold starts", () => {
+  assert.ok(DEFAULT_TRACK_BATCH_SIZE >= 25);
+  const events = Array.from({ length: 25 }, (_, index) => event(`family${index}_event`));
+  const batches = partitionPlanEvents(events);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].events.length, 25);
+
+  const over = [...events, event("one_more_event")];
+  assert.equal(partitionPlanEvents(over).length, 2);
+});
 
 test("keeps attempt, success and failure events in the same unit", () => {
   const events = [

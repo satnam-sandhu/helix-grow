@@ -83,6 +83,7 @@ import {
   installBrief,
   installRoot,
   launchOpenCode,
+  newOpenCodeSessionId,
   readOpenCodeLaunch,
   resolveIngestHost,
   sdkDeclared,
@@ -596,16 +597,27 @@ const INIT_STEPS = [
   { id: "first event", label: "Waiting for the first event" },
 ];
 
-const FALLBACK_TRACK_LIMITS = {
-  batchSize: 10,
+type TrackLimits = {
+  batchSize: number;
+  maxRounds: number;
+  maxStalledRounds: number;
+  maxEventAttempts: number;
+  maxOpenCodeFailures: number;
+  maxDurationMs: number;
+  batchValidationScripts: string[];
+  finalValidationScripts: string[];
+};
+
+const FALLBACK_TRACK_LIMITS: TrackLimits = {
+  batchSize: 25,
   maxRounds: 3,
   maxStalledRounds: 2,
   maxEventAttempts: 3,
   maxOpenCodeFailures: 2,
   maxDurationMs: 2700000,
+  batchValidationScripts: [],
+  finalValidationScripts: ["typecheck", "lint", "build", "test"],
 };
-
-type TrackLimits = typeof FALLBACK_TRACK_LIMITS;
 
 function positiveInt(value: unknown, fallback: number): number {
   if (typeof value === "number") {
@@ -618,6 +630,28 @@ function positiveInt(value: unknown, fallback: number): number {
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
   }
   return fallback;
+}
+
+function resolveScriptList(
+  envValue: string | undefined,
+  policyValue: unknown,
+  fallback: readonly string[],
+): string[] {
+  if (envValue !== undefined) {
+    const trimmed = envValue.trim();
+    if (!trimmed) return [];
+    return trimmed
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(policyValue)) {
+    return policyValue
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [...fallback];
 }
 
 function resolveTrackLimits(dir: string, env: NodeJS.ProcessEnv): TrackLimits {
@@ -647,6 +681,16 @@ function resolveTrackLimits(dir: string, env: NodeJS.ProcessEnv): TrackLimits {
       env.GROW_TRACK_MAX_MS,
       positiveInt(policy.maxDurationMs, FALLBACK_TRACK_LIMITS.maxDurationMs),
     ),
+    batchValidationScripts: resolveScriptList(
+      env.GROW_TRACK_BATCH_SCRIPTS,
+      policy.batchValidationScripts,
+      FALLBACK_TRACK_LIMITS.batchValidationScripts,
+    ),
+    finalValidationScripts: resolveScriptList(
+      env.GROW_TRACK_FINAL_SCRIPTS,
+      policy.finalValidationScripts,
+      FALLBACK_TRACK_LIMITS.finalValidationScripts,
+    ),
   };
 }
 
@@ -674,13 +718,14 @@ function orderPlanEvents(plan: InstrumentationPlan): PlanEvent[] {
 
 export type TrackSummary = {
   ok: boolean;
-  outcome: "completed" | "failed";
+  outcome: "completed" | "partial" | "failed";
   rounds: number;
   batches: number;
   attempts: Record<string, number>;
   verified: number;
   planned: number;
   missing: string[];
+  partial?: boolean;
   breaker?: string;
   validationFailures?: string[];
 };
@@ -783,15 +828,18 @@ function planResultFields(plan: InstrumentationPlan): {
 function completedTrackSummary(plan: InstrumentationPlan, dir: string): TrackSummary {
   const planned = planEventNames(plan).length;
   const missing = missingPlanEvents(dir, plan.events);
+  const verified = Math.max(0, planned - missing.length);
+  const ok = missing.length === 0;
   return {
-    ok: missing.length === 0,
-    outcome: missing.length === 0 ? "completed" : "failed",
+    ok,
+    outcome: ok ? "completed" : verified > 0 ? "partial" : "failed",
     rounds: 0,
     batches: 0,
     attempts: {},
-    verified: Math.max(0, planned - missing.length),
+    verified,
     planned,
     missing,
+    ...(!ok && verified > 0 ? { partial: true } : {}),
   };
 }
 
@@ -807,7 +855,13 @@ async function instrumentPlanEvents(input: {
   token: string;
   spawnCommand: SpawnCommand;
   alreadyTracked?: string[];
+  alreadyValidated?: string[];
+  sessionId?: string | null;
+  /** Seed tracked events from source on resume, not a fresh plan pass. */
+  seedFromSource?: boolean;
   onBatchComplete?: (names: string[]) => void;
+  onValidated?: (names: string[]) => void;
+  onSession?: (sessionId: string) => void;
 }): Promise<TrackSummary> {
   const limits = resolveTrackLimits(input.dir, input.env);
   const planGuard = createPlanGuard(input.dir, input.plan);
@@ -815,15 +869,17 @@ async function instrumentPlanEvents(input: {
   const ordered = orderPlanEvents(input.plan);
   const planNames = ordered.map((event) => event.name);
   const tracked = new Set(input.alreadyTracked ?? []);
+  const validated = new Set(input.alreadyValidated ?? []);
+  const needsRemediation = new Set<string>();
   const hadCheckpointProgress = tracked.size > 0;
   const attempts = new Map<string, number>();
+  const sessionId = input.sessionId || newOpenCodeSessionId();
   let consecutiveOpenCodeFailures = 0;
   let lastOpenCodeError: string | null = null;
   let lastOpenCodeLog = "";
   let pendingValidationErrors: string[] | undefined;
   let lastValidationErrors: string[] = [];
   let everLaunched = false;
-  let ranBatchValidation = false;
   let completed = false;
   let breakerReason = "";
   let finalRound = 1;
@@ -831,19 +887,64 @@ async function instrumentPlanEvents(input: {
   let stalledRounds = 0;
   let batchesLaunched = 0;
 
+  const rememberVerified = (names: readonly string[]): string[] => {
+    const added: string[] = [];
+    for (const name of names) {
+      if (tracked.has(name)) continue;
+      tracked.add(name);
+      added.push(name);
+    }
+    if (added.length > 0) input.onBatchComplete?.(added);
+    return added;
+  };
+
+  /** Persist every event whose real tracking call already exists in source. */
+  const persistCoverage = (events: readonly PlanEvent[]): string[] => {
+    if (events.length === 0) return [];
+    const missing = new Set(missingPlanEvents(input.dir, events));
+    return rememberVerified(
+      events.filter((event) => !missing.has(event.name)).map((event) => event.name),
+    );
+  };
+
+  const rememberValidated = (names: readonly string[]): void => {
+    const added: string[] = [];
+    for (const name of names) {
+      if (validated.has(name)) continue;
+      validated.add(name);
+      added.push(name);
+    }
+    if (added.length > 0) input.onValidated?.(added);
+  };
+
+  const runFinalValidation = () =>
+    validateFinalScripts({
+      dir: input.dir,
+      env: input.env,
+      spawnCommand: input.spawnCommand,
+      scripts: limits.finalValidationScripts,
+    });
+
   const buildSummary = (ok: boolean, breakerOverride?: string): TrackSummary => {
     const missing = missingPlanEvents(input.dir, input.plan.events);
     const missingSet = new Set(missing);
+    const verified = planNames.filter((name) => !missingSet.has(name)).length;
     const breaker = breakerOverride ?? breakerReason;
+    const outcome: TrackSummary["outcome"] = ok
+      ? "completed"
+      : verified > 0
+        ? "partial"
+        : "failed";
     return {
       ok,
-      outcome: ok ? "completed" : "failed",
+      outcome,
       rounds: finalRound,
       batches: batchesLaunched,
       attempts: Object.fromEntries(attempts),
-      verified: planNames.filter((name) => !missingSet.has(name)).length,
+      verified,
       planned: planNames.length,
       missing,
+      ...(!ok && verified > 0 ? { partial: true } : {}),
       ...(breaker ? { breaker } : {}),
       ...(lastValidationErrors.length > 0
         ? { validationFailures: [...lastValidationErrors] }
@@ -866,6 +967,11 @@ async function instrumentPlanEvents(input: {
   } catch (err) {
     return fail(err);
   }
+  if (!input.sessionId) input.onSession?.(sessionId);
+
+  // Seed from checkpoint plus whatever is already tracked in source. On resume
+  // this skips work for events that landed before a lint failure or budget stop.
+  if (input.seedFromSource) persistCoverage(ordered);
 
   const stopMessage = (round: number, reason: string): string => {
     const missing = missingPlanEvents(input.dir, input.plan.events);
@@ -891,7 +997,12 @@ async function instrumentPlanEvents(input: {
     for (const name of [...tracked]) {
       if (missingNow.has(name)) tracked.delete(name);
     }
-    let remaining = ordered.filter((event) => !tracked.has(event.name));
+    for (const name of [...validated]) {
+      if (missingNow.has(name)) validated.delete(name);
+    }
+    let remaining = ordered.filter(
+      (event) => !tracked.has(event.name) || needsRemediation.has(event.name),
+    );
     if (forcedRemediation) remaining = ordered;
 
     if (remaining.length === 0) {
@@ -901,13 +1012,9 @@ async function instrumentPlanEvents(input: {
         !lastOpenCodeError &&
         !(pendingValidationErrors && pendingValidationErrors.length > 0)
       ) {
-        const finalFailures = await validateFinalScripts({
-          dir: input.dir,
-          env: input.env,
-          spawnCommand: input.spawnCommand,
-          includeBatchScripts: !ranBatchValidation,
-        });
+        const finalFailures = await runFinalValidation();
         if (finalFailures.length === 0) {
+          rememberValidated(planNames);
           completed = true;
           break;
         }
@@ -931,19 +1038,22 @@ async function instrumentPlanEvents(input: {
 
     for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
       if (Date.now() - startedAt >= limits.maxDurationMs) {
+        persistCoverage(ordered);
         breakerReason = `time budget exceeded (${Math.floor((Date.now() - startedAt) / 1000)}s)`;
         stop = true;
         break;
       }
       const batch = batches[batchIndex];
+      const batchMissing = new Set(missingPlanEvents(input.dir, batch.events));
       const exhausted = batch.events
         .filter(
           (event) =>
             (attempts.get(event.name) ?? 0) >= limits.maxEventAttempts &&
-            missingPlanEvents(input.dir, [event]).length > 0,
+            batchMissing.has(event.name),
         )
         .map((event) => event.name);
       if (exhausted.length > 0) {
+        persistCoverage(ordered);
         breakerReason = `maximum event attempts (${limits.maxEventAttempts}) reached for ${exhausted.join(", ")}`;
         stop = true;
         break;
@@ -973,7 +1083,7 @@ async function instrumentPlanEvents(input: {
             totalPasses: Math.max(1, limits.maxRounds - 1),
             validationErrors: pendingValidationErrors,
           });
-      const alreadyCovered = missingPlanEvents(input.dir, batch.events).length === 0;
+      const alreadyCovered = batchMissing.size === 0;
       const before = snapshotSourceFiles(input.dir);
       batchesLaunched += 1;
       everLaunched = true;
@@ -986,11 +1096,14 @@ async function instrumentPlanEvents(input: {
         clearEnv: input.launch.clearEnv,
         token: input.token,
         stage: "track",
+        sessionId,
         prompt,
         spawnCommand: input.spawnCommand,
       });
       planGuard.assert();
       if (result.code !== 0) {
+        persistCoverage(batch.events);
+        for (const event of batch.events) needsRemediation.add(event.name);
         lastOpenCodeError = `OpenCode exited ${result.code}.`;
         lastOpenCodeLog = toolLog(result);
         consecutiveOpenCodeFailures += 1;
@@ -1002,7 +1115,6 @@ async function instrumentPlanEvents(input: {
         continue;
       }
       consecutiveOpenCodeFailures = 0;
-      ranBatchValidation = true;
       const validation = await validateBatch({
         dir: input.dir,
         env: input.env,
@@ -1010,46 +1122,38 @@ async function instrumentPlanEvents(input: {
         events: batch.events,
         before,
         alreadyCovered,
+        scripts: limits.batchValidationScripts,
       });
       if (!validation.ok) {
         const formatted = validation.failures.map(formatValidationFailure);
         lastValidationErrors = formatted;
         pendingValidationErrors = formatted;
-        const coverageOnly =
-          validation.failures.length > 0 &&
-          validation.failures.every((failure) => failure.step === "coverage");
-        if (coverageOnly) {
-          const newlyCovered: string[] = [];
-          for (const event of batch.events) {
-            if (tracked.has(event.name)) continue;
-            if (missingPlanEvents(input.dir, [event]).length === 0) {
-              tracked.add(event.name);
-              newlyCovered.push(event.name);
-            }
-          }
-          if (newlyCovered.length > 0) {
-            madeProgress = true;
-            input.onBatchComplete?.(newlyCovered);
-          }
+        // Persist coverage even when syntax/typecheck/lint failed: the track
+        // calls exist in source and a resume should not redo them. Keep failed
+        // batch events scheduled for a validation remediation pass.
+        const newlyCovered = persistCoverage(batch.events);
+        if (!validation.failures.every((failure) => failure.step === "coverage")) {
+          for (const event of batch.events) needsRemediation.add(event.name);
         }
+        if (newlyCovered.length > 0) madeProgress = true;
         continue;
       }
       lastOpenCodeError = null;
       lastOpenCodeLog = "";
       pendingValidationErrors = undefined;
       lastValidationErrors = [];
-      const newlyVerified: string[] = [];
-      for (const event of batch.events) {
-        if (!tracked.has(event.name)) {
-          tracked.add(event.name);
-          newlyVerified.push(event.name);
-        }
+      for (const event of batch.events) needsRemediation.delete(event.name);
+      rememberVerified(batch.events.map((event) => event.name));
+      if (limits.batchValidationScripts.length > 0) {
+        rememberValidated(batch.events.map((event) => event.name));
       }
       madeProgress = true;
-      if (newlyVerified.length > 0) input.onBatchComplete?.(newlyVerified);
     }
 
-    if (stop && breakerReason) break;
+    if (stop && breakerReason) {
+      persistCoverage(ordered);
+      break;
+    }
 
     const missingAll = missingPlanEvents(input.dir, input.plan.events);
     const trackedAll = planNames.every((name) => tracked.has(name));
@@ -1059,13 +1163,9 @@ async function instrumentPlanEvents(input: {
       !lastOpenCodeError &&
       !(pendingValidationErrors && pendingValidationErrors.length > 0)
     ) {
-      const finalFailures = await validateFinalScripts({
-        dir: input.dir,
-        env: input.env,
-        spawnCommand: input.spawnCommand,
-        includeBatchScripts: !ranBatchValidation,
-      });
+      const finalFailures = await runFinalValidation();
       if (finalFailures.length === 0) {
+        rememberValidated(planNames);
         completed = true;
         break;
       }
@@ -1076,6 +1176,7 @@ async function instrumentPlanEvents(input: {
     }
 
     if (Date.now() - startedAt >= limits.maxDurationMs) {
+      persistCoverage(ordered);
       breakerReason = `time budget exceeded (${Math.floor((Date.now() - startedAt) / 1000)}s)`;
       break;
     }
@@ -1094,10 +1195,12 @@ async function instrumentPlanEvents(input: {
     }
   }
   } catch (err) {
+    persistCoverage(ordered);
     return fail(err);
   }
 
   if (completed) return buildSummary(true);
+  persistCoverage(ordered);
   const reason = breakerReason || "tracking stopped";
   const error = new LoggedError(stopMessage(finalRound, reason), lastOpenCodeLog);
   (error as TrackError).track = buildSummary(false, reason);
@@ -1181,9 +1284,21 @@ async function init(
     : null;
   const framework = detectFramework(pkg);
   const trackedEvents = [...(prepared.trackedEvents ?? [])];
+  const validatedEvents = [...(prepared.validatedEvents ?? [])];
+  let opencodeSessionId = prepared.opencodeSessionId ?? null;
+  const persistProgress = (): void => {
+    saveInstrumentation(dir, {
+      projectId,
+      completed: [...completed],
+      journey,
+      trackedEvents,
+      validatedEvents,
+      opencodeSessionId,
+    });
+  };
   const remember = (step: InstrumentStep): void => {
     completed.add(step);
-    saveInstrumentation(dir, { projectId, completed: [...completed], journey, trackedEvents });
+    persistProgress();
   };
   const view = beginRun(io, {
     title: "Instrumenting",
@@ -1230,6 +1345,10 @@ async function init(
     try {
       if (!plan.funnels || plan.funnels.length === 0) {
         throw new Error("The approved plan has no funnels.");
+      }
+      const planValidation = validatePlan(plan, { dir });
+      if (!planValidation.ok) {
+        throw new Error(`Plan validation failed: ${planValidation.errors.join("; ")}`);
       }
       await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
     } catch (err) {
@@ -1379,11 +1498,24 @@ async function init(
       token,
       spawnCommand,
       alreadyTracked: trackedEvents,
+      alreadyValidated: validatedEvents,
+      sessionId: opencodeSessionId,
+      seedFromSource: prepared.resumed || trackedEvents.length > 0,
       onBatchComplete: (names) => {
         for (const name of names) {
           if (!trackedEvents.includes(name)) trackedEvents.push(name);
         }
-        saveInstrumentation(dir, { projectId, completed: [...completed], journey, trackedEvents });
+        persistProgress();
+      },
+      onValidated: (names) => {
+        for (const name of names) {
+          if (!validatedEvents.includes(name)) validatedEvents.push(name);
+        }
+        persistProgress();
+      },
+      onSession: (id) => {
+        opencodeSessionId = id;
+        persistProgress();
       },
     });
     remember("track");
@@ -1660,6 +1792,10 @@ async function sync(
             `Saved plan no longer matches current KPI requirements: ${validation.errors.join("; ")} Re-run grow init --plan-only.`,
           );
         }
+      }
+      const planValidation = validatePlan(plan, { dir });
+      if (!planValidation.ok) {
+        throw new Error(`Saved plan is invalid: ${planValidation.errors.join("; ")}`);
       }
       await client.post(`/projects/${projectId}/grow/funnels`, funnelUpload(plan));
       view.done("funnels");

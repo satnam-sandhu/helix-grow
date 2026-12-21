@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { eventActionBase } from "./event-batches.js";
 import type { InstrumentationPlan, PlanEvent } from "./plan.js";
-import { isSemanticConcept, isSemanticEntityType } from "./semantic-ontology.js";
+import {
+  canonicalSemanticConcept,
+  isSemanticConcept,
+  isSemanticEntityType,
+  isSemanticConceptSynonym,
+} from "./semantic-ontology.js";
 export { planRevisionBrief } from "./plan.js";
 import type { Policy } from "./policy.js";
 
@@ -328,7 +333,14 @@ function validateConceptField(
   }
   const concept = value.trim();
   if (!isSemanticConcept(concept)) {
-    errors.push(`${where} "${concept}" is not a canonical concept id.`);
+    if (isSemanticConceptSynonym(concept)) {
+      const canonical = canonicalSemanticConcept(concept);
+      errors.push(
+        `${where} "${concept}" is a synonym of canonical concept "${canonical}"; use "${canonical}".`,
+      );
+    } else {
+      errors.push(`${where} "${concept}" is not a canonical concept id.`);
+    }
     return undefined;
   }
   return concept;

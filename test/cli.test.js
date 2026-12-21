@@ -1238,6 +1238,435 @@ test("init saves trackedEvents checkpoint after each verified batch", async () =
   assert.deepEqual(checkpoint.runs[0].trackedEvents, ["opened_app", "saw_answer"]);
 });
 
+test("init skips full-repo lint during intermediate batches and runs it once at final validation", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-final-scripts-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "app",
+      scripts: {
+        typecheck: "tsc --noEmit",
+        lint: "eslint .",
+        build: "vite build",
+        test: "node --test",
+      },
+    }),
+  );
+  const calls = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin", GROW_TRACK_BATCH_SIZE: "1" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        calls.push(["opencode", "track"]);
+        return { code: 0 };
+      }
+      if (command === "npm") {
+        calls.push([command, ...args]);
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.equal(calls.filter((call) => call[0] === "opencode").length, 2);
+  assert.deepEqual(
+    calls.filter((call) => call[0] === "npm"),
+    [
+      ["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts"],
+      ["npm", "run", "typecheck", "--silent"],
+      ["npm", "run", "lint", "--silent"],
+      ["npm", "run", "build", "--silent"],
+      ["npm", "run", "test", "--silent"],
+    ],
+  );
+  const lastTrack = calls.map((call) => call[0] === "opencode").lastIndexOf(true);
+  const firstTypecheck = calls.findIndex(
+    (call) => call[0] === "npm" && call[2] === "typecheck",
+  );
+  assert.ok(firstTypecheck > lastTrack, "typecheck/lint run after every OpenCode batch");
+  assert.equal(
+    calls.filter((call) => call[0] === "npm" && call[2] === "lint").length,
+    1,
+  );
+});
+
+test("init persists verified events on lint failure and only marks validated after final validation", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-lint-checkpoint-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", scripts: { lint: "eslint ." } }),
+  );
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Two events.",
+      events: [
+        { name: "opened_app", route: "/", journey: "/", why: "Open." },
+        { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+      ],
+      funnels: [sampleFunnel("opened_app", "saw_answer")],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "instrumentation",
+          id: "instrumentation",
+          projectId: "proj_1",
+          completed: ["plan", "journey", "funnels"],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "Saved map",
+        },
+      ],
+    }),
+  );
+  let trackCalls = 0;
+  let lintCalls = 0;
+  let betweenBatches = null;
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: {
+      PATH: "/usr/bin",
+      GROW_TRACK_BATCH_SIZE: "1",
+      GROW_TRACK_BATCH_SCRIPTS: "lint",
+    },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) return { code: 1 };
+      if (command === "opencode") {
+        trackCalls += 1;
+        if (trackCalls === 2) {
+          betweenBatches = JSON.parse(
+            fs.readFileSync(path.join(options.cwd, ".helix/grow-checkpoint.json"), "utf8"),
+          ).runs[0];
+        }
+        const prompt = String(args.at(-1));
+        const names = [...prompt.matchAll(/^\d+\. ([a-zA-Z0-9_]+) on /gm)].map((m) => m[1]);
+        const source = path.join(options.cwd, "src", "grow-analytics.ts");
+        fs.mkdirSync(path.dirname(source), { recursive: true });
+        const existing = fs.existsSync(source) ? fs.readFileSync(source, "utf8") : "";
+        fs.writeFileSync(
+          source,
+          `${existing}${names.map((name) => `trackEvent('${name}', {});`).join("\n")}\n`,
+        );
+        return { code: 0 };
+      }
+      if (command === "npm" && args[1] === "lint") {
+        lintCalls += 1;
+        return lintCalls === 1
+          ? { code: 1, stderr: "src/app.ts:1:1 lint error" }
+          : { code: 0 };
+      }
+      return { code: 0 };
+    },
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.equal(trackCalls, 2);
+  assert.deepEqual(betweenBatches.trackedEvents, ["opened_app"]);
+  assert.equal("validatedEvents" in betweenBatches, false);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.deepEqual(
+    new Set(checkpoint.runs[0].trackedEvents),
+    new Set(["opened_app", "saw_answer"]),
+  );
+  assert.deepEqual(
+    new Set(checkpoint.runs[0].validatedEvents),
+    new Set(["opened_app", "saw_answer"]),
+  );
+});
+
+test("init persists coverage on a syntax failure and still schedules a remediation pass", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-syntax-repair-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  const trackPrompts = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+      if (command === "opencode" && planPrompt(args)) {
+        writeDraft(options.cwd);
+        return { code: 0 };
+      }
+      if (command === "opencode") {
+        trackPrompts.push(String(args.at(-1)));
+        const source = path.join(options.cwd, "src", "analytics.js");
+        fs.mkdirSync(path.dirname(source), { recursive: true });
+        fs.writeFileSync(
+          source,
+          trackPrompts.length === 1
+            ? "trackEvent('opened_app');\ntrackEvent('saw_answer');\nconst = broken;\n"
+            : "trackEvent('opened_app');\ntrackEvent('saw_answer');\n",
+        );
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.equal(trackPrompts.length, 2);
+  assert.match(trackPrompts[1], /Syntax error/);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.equal(checkpoint.runs[0].completed.includes("track"), true);
+  assert.deepEqual(
+    new Set(checkpoint.runs[0].trackedEvents),
+    new Set(["opened_app", "saw_answer"]),
+  );
+});
+
+test("init time-budget stop persists verified coverage and the next run resumes without OpenCode", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-budget-resume-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Two events.",
+      events: [
+        { name: "opened_app", route: "/", journey: "/", why: "Open." },
+        { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+      ],
+      funnels: [sampleFunnel("opened_app", "saw_answer")],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "instrumentation",
+          id: "instrumentation",
+          projectId: "proj_1",
+          completed: ["plan", "journey", "funnels"],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "Saved map",
+        },
+      ],
+    }),
+  );
+  let firstTrackCalls = 0;
+  const first = capture();
+  const firstCode = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: first.io,
+    configFile: file,
+    env: {
+      PATH: "/usr/bin",
+      GROW_TRACK_BATCH_SIZE: "1",
+      GROW_TRACK_MAX_MS: "500",
+    },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args, options) => {
+      if (command === "opencode" && planPrompt(args)) return { code: 1 };
+      if (command === "opencode") {
+        firstTrackCalls += 1;
+        // The first pass writes both events, including one in a later batch.
+        writeTrackingSource(options.cwd, ["opened_app", "saw_answer"]);
+        await new Promise((resolve) => setTimeout(resolve, 550));
+        return { code: 0 };
+      }
+      return { code: 0 };
+    },
+    prompt: approve,
+  });
+  assert.equal(firstCode, 1);
+  assert.equal(firstTrackCalls, 1);
+  const firstBody = JSON.parse(first.out.join(""));
+  assert.equal(firstBody.track.outcome, "partial");
+  assert.equal(firstBody.track.verified, 2);
+  const firstCheckpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.deepEqual(
+    new Set(firstCheckpoint.runs[0].trackedEvents),
+    new Set(["opened_app", "saw_answer"]),
+  );
+
+  const secondCalls = [];
+  const second = capture();
+  const secondCode = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: second.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args) => {
+      secondCalls.push({ command, plan: planPrompt(args) });
+      return { code: 0 };
+    },
+    prompt: approve,
+  });
+  assert.equal(secondCode, 0, second.out.join("") + second.err.join(""));
+  assert.equal(secondCalls.some((call) => call.command === "opencode"), false);
+  const secondBody = JSON.parse(second.out.join(""));
+  assert.equal(secondBody.track.ok, true);
+  assert.equal(secondBody.track.batches, 0);
+  assert.equal(secondBody.track.verified, 2);
+});
+
+test("init resume seeds coverage from source when the checkpoint lags", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-resume-coverage-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  fs.mkdirSync(path.join(root, ".helix"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-plan.json"),
+    JSON.stringify({
+      approved: true,
+      mode: "instrument",
+      scope: "full",
+      planTier: "free",
+      projectId: "proj_1",
+      projectName: "Nitro Stack",
+      summary: "Two events.",
+      events: [
+        { name: "opened_app", route: "/", journey: "/", why: "Open." },
+        { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+      ],
+      funnels: [sampleFunnel("opened_app", "saw_answer")],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, ".helix/grow-checkpoint.json"),
+    JSON.stringify({
+      runs: [
+        {
+          implementation: "instrumentation",
+          id: "instrumentation",
+          projectId: "proj_1",
+          completed: ["plan", "journey", "funnels"],
+          journeyDocument: JSON.parse(journeyStdout()),
+          journeyBrief: "Saved map",
+          trackedEvents: ["opened_app"],
+        },
+      ],
+    }),
+  );
+  writeTrackingSource(root, ["opened_app", "saw_answer"]);
+  const spawned = [];
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
+    io: io.io,
+    configFile: file,
+    env: { PATH: "/usr/bin" },
+    fetchImpl: readyFetch(mePayload()),
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async (command, args) => {
+      spawned.push({ command, plan: planPrompt(args) });
+      return { code: 0 };
+    },
+    prompt: approve,
+  });
+  assert.equal(code, 0, io.out.join("") + io.err.join(""));
+  assert.equal(spawned.some((call) => call.command === "opencode"), false);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.track.ok, true);
+  assert.equal(body.track.batches, 0);
+  assert.equal(body.track.verified, 2);
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.deepEqual(
+    new Set(checkpoint.runs[0].trackedEvents),
+    new Set(["opened_app", "saw_answer"]),
+  );
+});
+
 test("init refreshes the bearer token on 401 and retries the saved journey", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-refresh-"));
   const file = path.join(root, "grow.json");
@@ -1346,6 +1775,71 @@ test("init succeeds when expiring the run token fails after instrumentation", as
   assert.equal(body.ok, true);
 });
 
+test("init --apply rejects a plan with a concept synonym before any funnel upload", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-apply-synonym-"));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app" }));
+  writePlan(root, {
+    mode: "instrument",
+    scope: "full",
+    scopeLabel: "Full instrumentation",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    summary: "Saved plan using a concept synonym.",
+    answers: {},
+    events: [
+      { name: "opened_app", route: "/", journey: "/ -> /chat", why: "Start.", concept: "session_start" },
+      { name: "saw_answer", route: "/chat", journey: "/ -> /chat", why: "Answer." },
+    ],
+    funnels: [
+      {
+        bucket: "activation",
+        label: "Open to answer",
+        steps: [
+          { event: "opened_app", label: "Start", role: "entry", concept: "session_start" },
+          { event: "saw_answer", label: "Finish", role: "aha" },
+        ],
+      },
+    ],
+    planVersion: 2,
+    policy: { name: "default", version: 1 },
+    route: {
+      signals: { sourceReadable: true, hasExistingInstrumentation: false },
+      playbook: "instrumentation",
+      ruleId: "instrument-new",
+    },
+    critic: { score: 9, passed: true, findings: [] },
+  });
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  const fetchImpl = readyFetch(mePayload());
+  const io = capture();
+  const code = await run(["init", "--install-dir", root, "--yes", "--json", "--apply"], {
+    io: io.io,
+    configFile: file,
+    env: {},
+    fetchImpl,
+    lookupBin: async (name) =>
+      name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
+    spawnCommand: async () => ({ code: 0 }),
+    prompt: approve,
+  });
+  assert.equal(code, 1);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, false);
+  assert.match(body.error, /session_start/);
+  assert.match(body.error, /synonym of canonical concept "session"/);
+  assert.equal(fetchImpl.calls.some((href) => href.endsWith("/grow/funnels")), false);
+});
+
 test("init partitions large plans into surface batches and persists progress", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-batches-"));
   const file = path.join(root, "grow.json");
@@ -1404,11 +1898,12 @@ test("init partitions large plans into surface batches and persists progress", a
     }),
   );
   const trackPrompts = [];
+  const trackSessions = [];
   const io = capture();
   const code = await run(["init", "--install-dir", root, "--yes", "--json"], {
     io: io.io,
     configFile: file,
-    env: { PATH: "/usr/bin" },
+    env: { PATH: "/usr/bin", GROW_TRACK_BATCH_SIZE: "6" },
     fetchImpl: readyFetch(mePayload()),
     lookupBin: async (name) =>
       name === "rhumb" || name === "opencode" || name === "npm" ? `/usr/bin/${name}` : null,
@@ -1418,6 +1913,8 @@ test("init partitions large plans into surface batches and persists progress", a
       if (command === "opencode") {
         const prompt = String(args.at(-1));
         trackPrompts.push(prompt);
+        const sessionFlag = args.indexOf("--session");
+        trackSessions.push(sessionFlag >= 0 ? args[sessionFlag + 1] : null);
         const names = [...prompt.matchAll(/^\d+\. ([a-zA-Z0-9_]+) on /gm)].map((m) => m[1]);
         fs.mkdirSync(path.join(options.cwd, "src"), { recursive: true });
         const source = path.join(options.cwd, "src", "grow-analytics.ts");
@@ -1434,11 +1931,14 @@ test("init partitions large plans into surface batches and persists progress", a
   assert.equal(trackPrompts.length, 2);
   assert.match(trackPrompts[0], /alpha_started/);
   assert.match(trackPrompts[1], /zeta_started/);
+  assert.equal(trackSessions[0].startsWith("ses_"), true);
+  assert.equal(trackSessions[1], trackSessions[0]);
   const checkpoint = JSON.parse(
     fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
   );
   assert.equal(checkpoint.runs[0].completed.includes("track"), true);
   assert.equal(checkpoint.runs[0].trackedEvents.length, 12);
+  assert.equal(checkpoint.runs[0].opencodeSessionId, trackSessions[0]);
 });
 
 test("verify-events checks approved plan coverage in application source", async () => {
@@ -2439,12 +2939,17 @@ test("init resumes after the plan when Cauldron was unavailable", async () => {
   assert.equal(streamCalls, 2);
   assert.deepEqual(
     secondSpawned.map((call) => call.command),
-    ["npm", "opencode"],
+    ["npm"],
   );
   assert.equal(secondSpawned.some((call) => call.plan), false);
   assert.match(fs.readFileSync(path.join(root, ".env.local"), "utf8"), /VITE_CAULDRON_HOST=http:\/\/ingest.test/);
   assert.match(second.out.join(""), /Resuming the approved plan/);
   assert.match(second.out.join(""), /Already saved/);
+  const secondCheckpoint = JSON.parse(
+    fs.readFileSync(path.join(root, ".helix/grow-checkpoint.json"), "utf8"),
+  );
+  assert.equal(secondCheckpoint.runs[0].completed.includes("track"), true);
+  assert.equal(secondCheckpoint.runs[0].trackedEvents.length, 2);
 });
 
 test("init resumes a saved plan when the journey is already stored", async () => {
