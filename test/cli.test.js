@@ -23,6 +23,18 @@ function gatewayToken() {
     model: "anthropic/claude-sonnet-4-6",
     api_key_env: "ANTHROPIC_API_KEY",
     clear_env: ["DEEPSEEK_API_KEY"],
+    model_pricing: {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      currency: "USD",
+      unit: "per_million_tokens",
+      input_per_million: 3,
+      output_per_million: 15,
+      cache_read_per_million: 0.3,
+      cache_write_per_million: 3.75,
+      peak_multiplier: 1,
+      peak_windows_utc: [],
+    },
     opencode: {
       anthropic: {
         settings: {
@@ -1844,6 +1856,17 @@ test("init writes a structured run trace with prompts, agent logs, validation ch
   assert.equal(planFinished.steps, 1);
   assert.equal(planFinished.toolCalls, 1);
   assert.equal(planFinished.usage.cacheRead, 40);
+  assert.equal(planFinished.cost, 0.000657);
+  assert.equal(planFinished.costStatus, "estimated");
+  assert.equal(planFinished.costSource, "pricing_table:claude-sonnet-4-6");
+  assert.equal(planFinished.usage.cost, planFinished.cost);
+  const planStep = events.find(
+    (event) => event.event === "agent_step" && event.stage === "plan",
+  );
+  assert.ok(planStep);
+  assert.equal(planStep.cost, planFinished.cost);
+  assert.equal(planStep.costStatus, "estimated");
+  assert.equal(planStep.reportedCost, 0);
   assert.equal(transport.liveDetected, true);
   assert.equal(planConfig.providers.anthropic.settings.headers["x-helix-grow-run-id"], body.trace.runId);
   assert.equal(planConfig.providers.anthropic.settings.headers["x-helix-grow-phase"], "plan");

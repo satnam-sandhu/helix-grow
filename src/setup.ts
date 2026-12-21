@@ -674,6 +674,7 @@ async function draftPlan(input: {
       providers: launch.providers,
       apiKeyEnv: launch.apiKeyEnv,
       clearEnv: launch.clearEnv,
+      modelPricing: launch.modelPricing,
       token,
       stage: "plan",
       planFile: PLAN_FILE,

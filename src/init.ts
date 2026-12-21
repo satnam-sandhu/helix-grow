@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./plan.js";
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
+import { parseModelPricing, pricingLabel, type ModelPricing } from "./model-cost.js";
 import { createOpenCodeStream } from "./opencode-json.js";
 import type { RunTrace } from "./trace.js";
 
@@ -205,6 +206,7 @@ export type OpenCodeLaunch = {
   apiKeyEnv: string;
   clearEnv: string[];
   baseUrl?: string;
+  modelPricing?: ModelPricing;
 };
 
 /** The engine chooses the model. This only checks the launch document is present. */
@@ -218,12 +220,14 @@ export function readOpenCodeLaunch(body: Record<string, unknown>): OpenCodeLaunc
     ? body.clear_env.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
     : [];
   const baseUrl = typeof body.base_url === "string" ? body.base_url.trim() : "";
+  const modelPricing = parseModelPricing(body.model_pricing);
   return {
     model,
     apiKeyEnv,
     clearEnv,
     providers: body.opencode as Record<string, unknown>,
     ...(baseUrl ? { baseUrl } : {}),
+    ...(modelPricing ? { modelPricing } : {}),
   };
 }
 
@@ -537,6 +541,7 @@ export async function launchOpenCode(input: {
   providers: Record<string, unknown>;
   apiKeyEnv: string;
   clearEnv?: string[];
+  modelPricing?: ModelPricing;
   token: string;
   prompt: string;
   stage?: LaunchStage;
@@ -581,6 +586,10 @@ export async function launchOpenCode(input: {
     ],
     promptBytes: Buffer.byteLength(input.prompt),
     ...(promptArtifact ? { promptPath: promptArtifact.file } : {}),
+    costPricing: input.modelPricing ?? null,
+    costPricingStatus: input.modelPricing
+      ? `known:${pricingLabel(input.modelPricing)}`
+      : "pricing_missing",
     ...(Object.keys(correlation).length > 0 ? { correlation } : {}),
     ...(input.traceContext ?? {}),
   });
@@ -618,93 +627,100 @@ export async function launchOpenCode(input: {
   if (input.sessionId) args.push("--session", input.sessionId);
   args.push(input.prompt);
   let observedSessionId: string | null = input.sessionId ?? null;
-  const stream = createOpenCodeStream((event) => {
-    const context = input.traceContext ?? {};
-    if (event.kind === "session") {
-      observedSessionId = event.sessionId;
-      trace?.event("agent_session", {
-        agent: "opencode",
-        label,
-        stage,
-        model: input.model,
-        sessionId: event.sessionId,
-        expectedSessionId: input.sessionId ?? null,
-        ...context,
-      });
-      trace?.updateManifest(
-        stage === "track"
-          ? { trackSessionId: event.sessionId }
-          : { planSessionId: event.sessionId },
-      );
-      return;
-    }
-    if (event.kind === "tool") {
-      trace?.event("agent_tool", {
-        agent: "opencode",
-        label,
-        stage,
-        sessionId: event.sessionId ?? observedSessionId,
-        tool: event.tool,
-        ...(event.callId ? { callId: event.callId } : {}),
-        ...(event.status ? { status: event.status } : {}),
-        ...(event.inputPreview ? { inputPreview: event.inputPreview } : {}),
-        ...(event.path ? { path: event.path } : {}),
-        ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-        ...(event.outputBytes !== undefined ? { outputBytes: event.outputBytes } : {}),
-        ...(event.error ? { error: event.error } : {}),
-        ...context,
-      });
-      return;
-    }
-    if (event.kind === "text") {
-      trace?.event("agent_text", {
-        agent: "opencode",
-        label,
-        stage,
-        sessionId: event.sessionId ?? observedSessionId,
-        textPreview: event.text.slice(0, 1000),
-        textBytes: Buffer.byteLength(event.text),
-        ...context,
-      });
-      return;
-    }
-    if (event.kind === "step") {
-      trace?.event("agent_step", {
-        agent: "opencode",
-        label,
-        stage,
-        sessionId: event.sessionId ?? observedSessionId,
-        ...(event.reason ? { reason: event.reason } : {}),
-        cost: event.cost,
-        ...(event.tokens ? { tokens: event.tokens } : {}),
-        ...context,
-      });
-      return;
-    }
-    if (event.kind === "error") {
-      trace?.event("agent_error", {
-        agent: "opencode",
-        label,
-        stage,
-        sessionId: event.sessionId ?? observedSessionId,
-        error: event.message,
-        ...(event.errorType ? { errorType: event.errorType } : {}),
-        transport: event.transport,
-        ...context,
-      });
-      if (event.transport) {
-        trace?.event("agent_transport_error", {
+  const stream = createOpenCodeStream(
+    (event) => {
+      const context = input.traceContext ?? {};
+      if (event.kind === "session") {
+        observedSessionId = event.sessionId;
+        trace?.event("agent_session", {
+          agent: "opencode",
+          label,
+          stage,
+          model: input.model,
+          sessionId: event.sessionId,
+          expectedSessionId: input.sessionId ?? null,
+          ...context,
+        });
+        trace?.updateManifest(
+          stage === "track"
+            ? { trackSessionId: event.sessionId }
+            : { planSessionId: event.sessionId },
+        );
+        return;
+      }
+      if (event.kind === "tool") {
+        trace?.event("agent_tool", {
+          agent: "opencode",
+          label,
+          stage,
+          sessionId: event.sessionId ?? observedSessionId,
+          tool: event.tool,
+          ...(event.callId ? { callId: event.callId } : {}),
+          ...(event.status ? { status: event.status } : {}),
+          ...(event.inputPreview ? { inputPreview: event.inputPreview } : {}),
+          ...(event.path ? { path: event.path } : {}),
+          ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+          ...(event.outputBytes !== undefined ? { outputBytes: event.outputBytes } : {}),
+          ...(event.error ? { error: event.error } : {}),
+          ...context,
+        });
+        return;
+      }
+      if (event.kind === "text") {
+        trace?.event("agent_text", {
+          agent: "opencode",
+          label,
+          stage,
+          sessionId: event.sessionId ?? observedSessionId,
+          textPreview: event.text.slice(0, 1000),
+          textBytes: Buffer.byteLength(event.text),
+          ...context,
+        });
+        return;
+      }
+      if (event.kind === "step") {
+        trace?.event("agent_step", {
+          agent: "opencode",
+          label,
+          stage,
+          sessionId: event.sessionId ?? observedSessionId,
+          ...(event.reason ? { reason: event.reason } : {}),
+          cost: event.cost,
+          costStatus: event.costStatus,
+          costSource: event.costSource,
+          currency: event.currency,
+          reportedCost: event.reportedCost,
+          ...(event.tokens ? { tokens: event.tokens } : {}),
+          ...context,
+        });
+        return;
+      }
+      if (event.kind === "error") {
+        trace?.event("agent_error", {
           agent: "opencode",
           label,
           stage,
           sessionId: event.sessionId ?? observedSessionId,
           error: event.message,
           ...(event.errorType ? { errorType: event.errorType } : {}),
+          transport: event.transport,
           ...context,
         });
+        if (event.transport) {
+          trace?.event("agent_transport_error", {
+            agent: "opencode",
+            label,
+            stage,
+            sessionId: event.sessionId ?? observedSessionId,
+            error: event.message,
+            ...(event.errorType ? { errorType: event.errorType } : {}),
+            ...context,
+          });
+        }
       }
-    }
-  });
+    },
+    { pricing: input.modelPricing },
+  );
   try {
     const result = await run("opencode", args, {
       cwd: input.cwd,
@@ -733,6 +749,10 @@ export async function launchOpenCode(input: {
       steps: streamSummary.steps,
       toolCalls: streamSummary.toolCalls,
       toolCounts: streamSummary.toolCounts,
+      cost: streamSummary.usage.cost,
+      costStatus: streamSummary.usage.costStatus,
+      costSource: streamSummary.usage.costSource,
+      currency: streamSummary.usage.currency,
       usage: streamSummary.usage,
       ...(streamSummary.repeatedReads.length > 0
         ? { repeatedReads: streamSummary.repeatedReads }

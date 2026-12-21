@@ -168,7 +168,10 @@ append-only trace under `.helix/grow-runs/<run-id>/`:
 - Live OpenCode `--format json` events: `agent_session`, `agent_tool`, `agent_text`,
   `agent_step`, `agent_error`, and transport retry/error telemetry stream into
   `events.jsonl` while the agent is still running; plan-stage session ids are saved
-  as `planSessionId` in `manifest.json`
+  as `planSessionId` in `manifest.json`. `agent_step` and `agent_finished` carry
+  `cost`, `costStatus`, `costSource`, and `usage` computed from the gateway's model
+  pricing (including cache read/write and DeepSeek peak windows). Missing pricing is
+  reported explicitly as `costStatus: "pricing_missing"` instead of `$0`.
 - `prompts/` — exact prompts sent to OpenCode (plan attempts and track batches)
 - `agent/` — raw OpenCode stdout/stderr per attempt
 - `validation/` — changed files, coverage/missing events, check records, script

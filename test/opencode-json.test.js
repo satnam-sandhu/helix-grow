@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { parseModelPricing } from "../dist/model-cost.js";
 import { createOpenCodeStream } from "../dist/opencode-json.js";
 
 test("OpenCode JSON stream captures session, tools, text, usage and transport errors", () => {
@@ -103,6 +104,10 @@ test("OpenCode JSON stream captures session, tools, text, usage and transport er
     cacheRead: 80,
     cacheWrite: 2,
     cost: 0.01,
+    costStatus: "provider_reported",
+    costSource: "opencode_reported",
+    currency: "USD",
+    reportedCost: 0.01,
   });
   assert.deepEqual(summary.transportErrors.patterns.sort(), [
     "connection lost while reading",
@@ -112,6 +117,126 @@ test("OpenCode JSON stream captures session, tools, text, usage and transport er
   assert.deepEqual(summary.repeatedReads, [
     { path: "components/ChatOnboarding.tsx", count: 2 },
   ]);
+});
+
+test("OpenCode JSON stream prices DeepSeek steps from gateway pricing including peak windows", () => {
+  const pricing = parseModelPricing({
+    provider: "deepseek",
+    model: "deepseek-v4-pro",
+    currency: "USD",
+    unit: "per_million_tokens",
+    input_per_million: 0.66,
+    output_per_million: 1.98,
+    cache_read_per_million: 0.022,
+    cache_write_per_million: 0,
+    peak_multiplier: 2,
+    peak_windows_utc: [
+      [1, 4],
+      [6, 10],
+    ],
+  });
+  assert.ok(pricing);
+  const step = {
+    type: "step_finish",
+    sessionID: "ses_1",
+    part: {
+      type: "step-finish",
+      reason: "stop",
+      cost: 0,
+      // 1000 miss input, 500 cache-hit input, 100 visible output, 50 reasoning.
+      tokens: { input: 1000, output: 100, reasoning: 50, cache: { read: 500, write: 0 } },
+    },
+  };
+  const offPeak = [];
+  const offStream = createOpenCodeStream((event) => offPeak.push(event), {
+    pricing,
+    now: () => new Date("2026-12-21T12:00:00Z"),
+  });
+  offStream.feed(`${JSON.stringify(step)}\n`);
+  offStream.flush();
+  const offStep = offPeak.find((event) => event.kind === "step");
+  // (1000 * 0.66 + 500 * 0.022 + 150 * 1.98) / 1e6 = 0.000968
+  assert.equal(offStep.cost, 0.000968);
+  assert.equal(offStep.reportedCost, 0);
+  assert.equal(offStep.costStatus, "estimated");
+  assert.equal(offStep.costSource, "pricing_table:deepseek-v4-pro");
+  assert.deepEqual(offStream.summary().usage, {
+    input: 1000,
+    output: 100,
+    reasoning: 50,
+    cacheRead: 500,
+    cacheWrite: 0,
+    cost: 0.000968,
+    costStatus: "estimated",
+    costSource: "pricing_table:deepseek-v4-pro",
+    currency: "USD",
+    reportedCost: 0,
+  });
+
+  const peak = [];
+  const peakStream = createOpenCodeStream((event) => peak.push(event), {
+    pricing,
+    now: () => new Date("2026-12-21T02:00:00Z"),
+  });
+  peakStream.feed(`${JSON.stringify(step)}\n`);
+  peakStream.flush();
+  const peakStep = peak.find((event) => event.kind === "step");
+  assert.equal(peakStep.cost, 0.001936);
+});
+
+test("OpenCode JSON stream reports missing pricing explicitly instead of silent zero", () => {
+  const events = [];
+  const stream = createOpenCodeStream((event) => events.push(event));
+  stream.feed(
+    `${JSON.stringify({
+      type: "step_finish",
+      sessionID: "ses_1",
+      part: {
+        type: "step-finish",
+        reason: "stop",
+        cost: 0,
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })}\n`,
+  );
+  stream.flush();
+  const step = events.find((event) => event.kind === "step");
+  assert.equal(step.cost, null);
+  assert.equal(step.reportedCost, 0);
+  assert.equal(step.costStatus, "pricing_missing");
+  const summary = stream.summary();
+  assert.equal(summary.usage.cost, null);
+  assert.equal(summary.usage.costStatus, "pricing_missing");
+  assert.equal(summary.usage.costSource, "pricing_missing");
+});
+
+test("OpenCode JSON stream marks mixed priced and unpriced steps as partial", () => {
+  const events = [];
+  const pricing = parseModelPricing({
+    model: "claude-haiku-5-5",
+    input_per_million: 0.1,
+    output_per_million: 0.5,
+    cache_read_per_million: 0.01,
+    cache_write_per_million: 0.125,
+    peak_multiplier: 1,
+    peak_windows_utc: [],
+  });
+  const stream = createOpenCodeStream((event) => events.push(event), { pricing });
+  const lines = [
+    JSON.stringify({
+      type: "step_finish",
+      part: { type: "step-finish", cost: 0, tokens: { input: 10, output: 2, cache: { read: 5, write: 1 } } },
+    }),
+    // A step with no tokens cannot be priced.
+    JSON.stringify({ type: "step_finish", part: { type: "step-finish", cost: 0 } }),
+  ];
+  stream.feed(`${lines.join("\n")}\n`);
+  stream.flush();
+  const summary = stream.summary();
+  assert.equal(summary.steps, 2);
+  assert.equal(summary.usage.costStatus, "partial");
+  assert.equal(summary.usage.costSource, "mixed");
+  assert.equal(summary.usage.cost, 0.00000218);
 });
 
 test("OpenCode JSON stream ignores plain non-JSON output", () => {

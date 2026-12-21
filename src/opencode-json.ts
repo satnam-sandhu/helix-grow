@@ -1,10 +1,24 @@
+import {
+  pricingSource,
+  resolveUsageCost,
+  roundUsd,
+  usageTokens,
+  type CostStatus,
+  type ModelPricing,
+} from "./model-cost.js";
+
 export type OpenCodeUsage = {
   input: number;
   output: number;
   reasoning: number;
   cacheRead: number;
   cacheWrite: number;
-  cost: number;
+  cost: number | null;
+  costStatus: CostStatus;
+  costSource: string;
+  currency: string;
+  /** Cost reported by OpenCode itself (often 0 through the engine proxy). */
+  reportedCost: number;
 };
 
 export type OpenCodeStreamEvent =
@@ -26,7 +40,12 @@ export type OpenCodeStreamEvent =
       kind: "step";
       sessionId?: string;
       reason?: string;
-      cost: number;
+      /** Canonical suite cost from gateway pricing, or positive reported cost. */
+      cost: number | null;
+      reportedCost: number;
+      costStatus: CostStatus;
+      costSource: string;
+      currency: string;
       tokens?: Record<string, unknown>;
     }
   | {
@@ -178,11 +197,16 @@ function parseLine(line: string): {
   if (type === "step_finish") {
     const finishPart = part ?? raw;
     const tokens = isRecord(finishPart.tokens) ? finishPart.tokens : undefined;
+    const reportedCost = num(finishPart.cost) ?? 0;
     events.push({
       kind: "step",
       ...(sessionId ? { sessionId } : {}),
       ...(str(finishPart.reason) ? { reason: str(finishPart.reason) } : {}),
-      cost: num(finishPart.cost) ?? 0,
+      cost: null,
+      reportedCost,
+      costStatus: "pricing_missing",
+      costSource: "pricing_missing",
+      currency: "USD",
       ...(tokens ? { tokens } : {}),
     });
   }
@@ -190,8 +214,16 @@ function parseLine(line: string): {
   return { sessionId, events };
 }
 
+export type OpenCodeStreamOptions = {
+  /** Pricing returned by the engine gateway token response. */
+  pricing?: ModelPricing;
+  /** Clock used for time-of-day pricing windows; tests can pin it. */
+  now?: () => Date;
+};
+
 export function createOpenCodeStream(
   onEvent: (event: OpenCodeStreamEvent) => void,
+  options: OpenCodeStreamOptions = {},
 ): OpenCodeStream {
   let buffer = "";
   let sessionId: string | null = null;
@@ -207,8 +239,16 @@ export function createOpenCodeStream(
     reasoning: 0,
     cacheRead: 0,
     cacheWrite: 0,
-    cost: 0,
+    cost: null,
+    costStatus: "pricing_missing",
+    costSource: "pricing_missing",
+    currency: options.pricing?.currency ?? "USD",
+    reportedCost: 0,
   };
+  let costTotal = 0;
+  let estimatedSteps = 0;
+  let reportedSteps = 0;
+  let missingCostSteps = 0;
   const transportPatterns = new Set<string>();
   let transportCount = 0;
 
@@ -237,14 +277,56 @@ export function createOpenCodeStream(
         }
       } else if (event.kind === "step") {
         steps += 1;
-        usage.cost += event.cost;
         const tokens = event.tokens ?? {};
-        usage.input += num(tokens.input) ?? 0;
-        usage.output += num(tokens.output) ?? 0;
-        usage.reasoning += num(tokens.reasoning) ?? 0;
-        const cache = isRecord(tokens.cache) ? tokens.cache : null;
-        usage.cacheRead += num(cache?.read) ?? 0;
-        usage.cacheWrite += num(cache?.write) ?? 0;
+        const stepUsage = usageTokens(tokens);
+        const resolved = resolveUsageCost({
+          pricing: options.pricing,
+          usage: stepUsage,
+          reportedCost: event.reportedCost,
+          at: options.now?.() ?? new Date(),
+        });
+        const stepEvent = {
+          ...event,
+          cost: resolved.cost,
+          costStatus: resolved.costStatus,
+          costSource: resolved.costSource,
+          currency: resolved.currency,
+        };
+        usage.input += stepUsage.input;
+        usage.output += stepUsage.output;
+        usage.reasoning += stepUsage.reasoning;
+        usage.cacheRead += stepUsage.cacheRead;
+        usage.cacheWrite += stepUsage.cacheWrite;
+        usage.reportedCost += event.reportedCost;
+        if (resolved.cost !== null) {
+          costTotal += resolved.cost;
+          usage.cost = roundUsd(costTotal);
+        }
+        if (resolved.costStatus === "estimated") estimatedSteps += 1;
+        else if (resolved.costStatus === "provider_reported") reportedSteps += 1;
+        else missingCostSteps += 1;
+        if (missingCostSteps > 0) {
+          usage.costStatus =
+            estimatedSteps + reportedSteps > 0 ? "partial" : "pricing_missing";
+        } else if (estimatedSteps > 0) {
+          usage.costStatus = "estimated";
+        } else if (reportedSteps > 0) {
+          usage.costStatus = "provider_reported";
+        } else {
+          usage.costStatus = "pricing_missing";
+        }
+        if (missingCostSteps > 0) {
+          usage.costSource =
+            estimatedSteps + reportedSteps > 0 ? "mixed" : "pricing_missing";
+        } else if (estimatedSteps > 0 && reportedSteps > 0) {
+          usage.costSource = "mixed";
+        } else if (estimatedSteps > 0) {
+          usage.costSource = pricingSource(options.pricing);
+        } else if (reportedSteps > 0) {
+          usage.costSource = "opencode_reported";
+        }
+        emit(stepEvent);
+        continue;
       } else if (event.kind === "error") {
         errors += 1;
         if (event.transport) {
