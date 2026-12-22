@@ -288,6 +288,11 @@ export async function prepareSetup(input: {
       cwd: dir,
       env: input.env,
       spawnCommand: input.spawnCommand,
+      onWarning: (warning) =>
+        input.trace?.event("rhumb_warning", {
+          message: warning.message,
+          rev: warning.rev ?? null,
+        }),
     });
   } catch (err) {
     const failure = describe(err);

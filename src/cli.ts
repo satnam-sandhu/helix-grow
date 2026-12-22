@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { parseArgs, type GlobalFlags, type Parsed } from "./args.js";
@@ -121,7 +122,8 @@ import {
 } from "./init.js";
 import { emit, type IO, consoleIO } from "./output.js";
 import { phaseNotice } from "./phase.js";
-import { readJourney } from "./rhumb.js";
+import { locateRhumb, readJourney } from "./rhumb.js";
+import { ensureOpenCodeTool, ensureRhumbTool } from "./tools.js";
 import { beginRun, errorLog, LoggedError, toolLog, type GrowRun, type RunReporter } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
 import { createRunTrace, type RunTrace, type TraceSummary } from "./trace.js";
@@ -160,6 +162,101 @@ function traceableCommand(parsed: Parsed): string | null {
 
 function traceSummary(trace: RunTrace | undefined): TraceSummary | null {
   return trace ? trace.summary() : null;
+}
+
+/** Commands that drive Rhumb and/or OpenCode must provision them up front. */
+const COMMANDS_NEEDING_TOOLS = new Set([
+  "init",
+  "exp-implement",
+  "exp-cloud",
+  "exp-fix",
+]);
+
+function shortToolPath(command: string): string {
+  const home = os.homedir();
+  return command.startsWith(`${home}${path.sep}`)
+    ? `~${command.slice(home.length)}`
+    : command;
+}
+
+/**
+ * First step for any command that uses Rhumb or OpenCode: verify/install both
+ * before auth, project selection, or planning starts. OpenCode is shipped with
+ * the CLI pin; Rhumb is installed/updated in its managed venv.
+ */
+async function preflightTools(input: {
+  io: IO;
+  flags: GlobalFlags;
+  env: NodeJS.ProcessEnv;
+  lookupBin?: (name: string) => Promise<string | null>;
+  spawnCommand?: SpawnCommand;
+  reporter?: RunReporter;
+  trace?: RunTrace;
+}): Promise<void> {
+  const view = beginRun(input.io, {
+    title: "Preparing tools",
+    steps: [
+      { id: "opencode", label: "Checking OpenCode" },
+      { id: "rhumb", label: "Checking Rhumb" },
+    ],
+    json: input.flags.json,
+    verbose: input.flags.verbose,
+    tty: input.io.tty,
+    reporter: input.reporter,
+    trace: input.trace,
+  });
+  view.start("opencode");
+  let opencode;
+  try {
+    opencode = await ensureOpenCodeTool({
+      env: input.env,
+      lookupBin: input.lookupBin,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    view.fail("opencode", message);
+    input.trace?.event("tool_preflight", {
+      opencode: { ok: false, error: message },
+    });
+    throw err;
+  }
+  view.done(
+    "opencode",
+    opencode.source === "bundled"
+      ? `@opencode/cli@${opencode.version}`
+      : opencode.command,
+  );
+  view.start("rhumb");
+  const provision =
+    (!input.spawnCommand || input.spawnCommand === defaultSpawn) && !input.lookupBin;
+  const rhumb = await ensureRhumbTool({
+    env: input.env,
+    lookupBin: input.lookupBin,
+    spawnCommand: input.spawnCommand,
+    provision,
+    onWarning: (warning) =>
+      input.trace?.event("rhumb_warning", {
+        message: warning.message,
+        rev: warning.rev ?? null,
+      }),
+  });
+  input.trace?.event("tool_preflight", {
+    opencode: {
+      source: opencode.source,
+      version: opencode.version,
+      command: opencode.command,
+    },
+    rhumb: {
+      command: rhumb.command,
+      available: rhumb.available,
+      ...(rhumb.warning ? { warning: rhumb.warning } : {}),
+    },
+  });
+  if (rhumb.available) {
+    view.done("rhumb", shortToolPath(rhumb.command));
+  } else {
+    view.skip("rhumb", "Unavailable; planning falls back to source scan");
+  }
 }
 
 function logScriptRun(trace: RunTrace | undefined, run: ScriptRunRecord, label: string): void {
@@ -281,6 +378,17 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
   const runOptions: RunOptions = trace ? { ...options, trace } : options;
 
   const dispatch = async (): Promise<number> => {
+    if (COMMANDS_NEEDING_TOOLS.has(parsed.kind)) {
+      await preflightTools({
+        io,
+        flags: parsed.flags,
+        env,
+        lookupBin: runOptions.lookupBin,
+        spawnCommand: runOptions.spawnCommand,
+        reporter: runOptions.reporter,
+        trace,
+      });
+    }
     switch (parsed.kind) {
       case "login":
         return await login(parsed.token, { io, env, apiUrl, file, config, flags: parsed.flags, options: runOptions });
@@ -702,12 +810,22 @@ async function doctor(
       detail: err instanceof Error ? err.message : String(err),
     });
   }
-  const lookup = lookupBin ?? whichBin;
-  const rhumb = await lookup("rhumb");
+  const rhumb = await locateRhumb({ env, lookupBin });
   checks.push(
     rhumb
-      ? { name: "Rhumb", state: "ok", detail: rhumb }
-      : { name: "Rhumb", state: "warn", detail: "rhumb is not on PATH" },
+      ? {
+          name: "Rhumb",
+          state: "ok",
+          detail:
+            rhumb.source === "path"
+              ? rhumb.command
+              : `${shortToolPath(rhumb.command)}${rhumb.rev ? ` (rev ${rhumb.rev.slice(0, 7)})` : ""}`,
+        }
+      : {
+          name: "Rhumb",
+          state: "warn",
+          detail: "Not installed yet (run grow init to install it)",
+        },
   );
 
   const required = checks.filter((check) => check.state === "fail" || check.state === "missing");
@@ -2020,7 +2138,16 @@ async function init(
     view.start("save");
     try {
       if (!journey) {
-        journey = await readJourney({ cwd: dir, env, spawnCommand });
+        journey = await readJourney({
+          cwd: dir,
+          env,
+          spawnCommand,
+          onWarning: (warning) =>
+            options.trace?.event("rhumb_warning", {
+              message: warning.message,
+              rev: warning.rev ?? null,
+            }),
+        });
         saveInstrumentation(dir, { projectId, completed: [...completed], journey });
       }
       await uploadJourney(client, projectId, journey);

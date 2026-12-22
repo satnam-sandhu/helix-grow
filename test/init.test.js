@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import test from "node:test";
 
-import { coverageFixBrief, installBrief } from "../dist/init.js";
+import { captureSpawn, coverageFixBrief, installBrief } from "../dist/init.js";
 
 const events = [
   {
@@ -157,4 +158,16 @@ test("migration install brief adds approved events that are not tracked yet", ()
   assert.match(brief, /Add one createClient\(\)\.track call for every approved event in this list that the repository does not track yet/);
   assert.match(brief, /upload_failed/);
   assert.match(brief, /code path has no track call yet/);
+});
+
+test("captureSpawn kills a helper command that exceeds timeoutMs", async () => {
+  const started = Date.now();
+  const result = await captureSpawn(
+    process.execPath,
+    ["-e", "setTimeout(() => {}, 5000)"],
+    { cwd: os.tmpdir(), env: process.env, timeoutMs: 50 },
+  );
+  assert.equal(result.code, 124);
+  assert.match(result.stderr ?? "", /Timed out after 50ms/);
+  assert.ok(Date.now() - started < 3000);
 });

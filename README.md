@@ -15,9 +15,15 @@ Requires Node 22 or newer, `git`, and Python 3.11+. OpenCode is bundled via the
 exact-pinned `@opencode/cli` dependency in `package.json`, so no global
 `opencode` install is needed. Set `HELIX_OPENCODE_BIN` only to override the
 bundled binary for debugging. The CLI installs and updates Rhumb itself from
-`https://github.com/satnam-sandhu/rhumb.git` under `~/.helix/rhumb`, checking
-GitHub `HEAD` each time it maps journeys (override the location/source with
-`HELIX_RHUMB_VENV` / `HELIX_RHUMB_REPO_URL`).
+`https://github.com/satnam-sandhu/rhumb.git` under `~/.helix/rhumb` (override
+the location/source with `HELIX_RHUMB_VENV` / `HELIX_RHUMB_REPO_URL`).
+
+Commands that use Rhumb or OpenCode (`init`, `exp implement`, `exp cloud`,
+`exp fix`) start with a **Preparing tools** step that verifies OpenCode and
+provisions or updates Rhumb before auth or planning begins. The update check
+follows GitHub `HEAD` and only reinstalls the managed Rhumb venv when it moves;
+failed installs are time-bounded and skipped for six hours before retrying.
+`grow doctor` reports both tools and where they are installed.
 
 ### Ask your agent
 

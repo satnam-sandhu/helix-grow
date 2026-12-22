@@ -175,3 +175,94 @@ test("a rhumb failure still asks for a plan from source", async () => {
 test("rhumb output that is not JSON is refused", () => {
   assert.throws(() => summarizeJourney("Mode: instrument"), /journey map/);
 });
+
+test("ensureRhumb falls back when the install fails and does not retry within the cooldown", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-rhumb-fail-"));
+  const env = rhumbEnv(root);
+  const calls = [];
+  const warnings = [];
+  const run = async (command, args) => {
+    calls.push([command, ...args]);
+    if (command === "git" && args[0] === "ls-remote") {
+      return { code: 0, stdout: "eeeeeee\tHEAD\n" };
+    }
+    if (args[0] === "-c") return { code: 0, stdout: "" };
+    if (args[0] === "-m" && args[1] === "venv") {
+      fs.mkdirSync(path.join(args[2], "bin"), { recursive: true });
+      fs.writeFileSync(path.join(args[2], "bin", "pip"), "#!/bin/sh\n", { mode: 0o755 });
+      return { code: 0, stdout: "" };
+    }
+    if (command.endsWith(path.join("bin", "pip")) && args[0] === "install") {
+      return {
+        code: 1,
+        stderr: "ERROR: Could not find a version that satisfies the requirement tree-sitter>=0.23.0\n",
+      };
+    }
+    return { code: 0, stdout: "" };
+  };
+  const onWarning = (warning) => warnings.push(warning.message);
+
+  assert.equal(await ensureRhumb({ env, run, onWarning }), "rhumb");
+  const pipCalls = () =>
+    calls.filter((call) => call[0].endsWith(path.join("bin", "pip")));
+  assert.equal(pipCalls().length, 1);
+  assert.deepEqual(
+    pipCalls()[0].slice(1, 9),
+    [
+      "install",
+      "--quiet",
+      "--no-cache-dir",
+      "--disable-pip-version-check",
+      "--retries",
+      "1",
+      "--timeout",
+      "15",
+    ],
+  );
+  assert.equal(pipCalls()[0].at(-1), `git+${RHUMB_REPO_URL}@eeeeeee`);
+  assert.match(warnings[0], /tree-sitter/);
+
+  assert.equal(await ensureRhumb({ env, run, onWarning }), "rhumb");
+  assert.equal(pipCalls().length, 1, "failed install is remembered during the cooldown");
+  assert.match(warnings[1], /Skipped Rhumb update/);
+
+  assert.equal(
+    await ensureRhumb({ env, run, onWarning, timeouts: { cooldownMs: 0 } }),
+    "rhumb",
+  );
+  assert.equal(pipCalls().length, 2, "cooldown=0 allows a fresh attempt");
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("ensureRhumb bounds a hung install and still returns the fallback", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-rhumb-hang-"));
+  const env = rhumbEnv(root);
+  const warnings = [];
+  const run = async (command, args) => {
+    if (command === "git" && args[0] === "ls-remote") {
+      return { code: 0, stdout: "fffffff\tHEAD\n" };
+    }
+    if (args[0] === "-c") return { code: 0, stdout: "" };
+    if (args[0] === "-m" && args[1] === "venv") {
+      fs.mkdirSync(path.join(args[2], "bin"), { recursive: true });
+      fs.writeFileSync(path.join(args[2], "bin", "pip"), "#!/bin/sh\n", { mode: 0o755 });
+      return { code: 0, stdout: "" };
+    }
+    if (command.endsWith(path.join("bin", "pip")) && args[0] === "install") {
+      return new Promise(() => {});
+    }
+    return { code: 0, stdout: "" };
+  };
+  const started = Date.now();
+  const command = await ensureRhumb({
+    env,
+    run,
+    timeouts: { probeMs: 25, installMs: 30, cooldownMs: 60_000 },
+    onWarning: (warning) => warnings.push(warning.message),
+  });
+  assert.equal(command, "rhumb");
+  assert.ok(Date.now() - started < 1_000, "hung install must not stall the caller");
+  assert.match(warnings[0], /Timed out after 30ms/);
+  assert.equal(fs.existsSync(env.HELIX_RHUMB_VENV), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});

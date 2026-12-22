@@ -2485,6 +2485,9 @@ test("init uses the lockfile installer and the bundler's env names", async () =>
   });
   assert.equal(code, 0);
   const text = io.out.join("");
+  assert.match(text, /Preparing tools/);
+  assert.match(text, /Checking OpenCode/);
+  assert.match(text, /Checking Rhumb/);
   const labels = [
     "Saving the route map",
     "Saving funnels",
@@ -3496,7 +3499,8 @@ test("login stores a verified cookie token and whoami reuses it", async () => {
 });
 
 test("doctor reports a missing session without calling whoami", async () => {
-  const file = path.join(os.tmpdir(), `grow-doctor-${process.pid}-${Date.now()}.json`);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-doctor-"));
+  const file = path.join(root, "grow.json");
   fs.writeFileSync(file, JSON.stringify({ apiUrl: "http://engine.test" }));
   const calls = [];
   const fetchImpl = async (url) => {
@@ -3508,7 +3512,10 @@ test("doctor reports a missing session without calling whoami", async () => {
     io: io.io,
     configFile: file,
     fetchImpl,
-    env: {},
+    env: {
+      HELIX_RHUMB_VENV: path.join(root, "rhumb-cache"),
+      HELIX_RHUMB_BASE: path.join(root, "rhumb-base"),
+    },
     lookupBin: async () => null,
   });
   assert.equal(code, 1);
@@ -3518,7 +3525,7 @@ test("doctor reports a missing session without calling whoami", async () => {
   assert.ok(body.checks.some((check) => check.name === "Rhumb" && check.state === "warn"));
   assert.ok(body.checks.some((check) => check.name === "Cauldron ingest" && check.state === "later"));
   assert.deepEqual(calls, ["http://engine.test/health"]);
-  fs.rmSync(file, { force: true });
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("launch writes the engine model config unchanged", async () => {
@@ -4097,6 +4104,7 @@ test("exp implement rejects an unknown card id", async () => {
     configFile: file,
     env: {},
     fetchImpl,
+    lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
   });
   assert.equal(code, 1);
   assert.match(io.err.join(""), /No experiment R9/);
@@ -4205,6 +4213,7 @@ test("exp implement asks for an id when several cards are stored", async () => {
     configFile: file,
     env: {},
     fetchImpl,
+    lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
   });
   assert.equal(code, 1);
   assert.match(io.err.join(""), /Pass an experiment id/);
@@ -4820,7 +4829,7 @@ test("init --cloud rejects an unsupported repository language before planning", 
         spawned += 1;
         return { code: 0, stdout: "" };
       },
-      lookupBin: async () => null,
+      lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
     },
   );
 

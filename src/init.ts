@@ -30,6 +30,8 @@ export type SpawnOptions = {
   env: NodeJS.ProcessEnv;
   /** Optional live chunk callback used for NDJSON/event tracing. */
   onData?: (stream: "stdout" | "stderr", chunk: string) => void;
+  /** Hard deadline for helper commands; timed-out children are killed. */
+  timeoutMs?: number;
 };
 
 export type SpawnCommand = (
@@ -513,9 +515,43 @@ export async function captureSpawn(
       stderr.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
       forward("stderr", chunk);
     });
-    child.on("error", reject);
+    let settled = false;
+    let killTimer: NodeJS.Timeout | null = null;
+    let timeoutTimer: NodeJS.Timeout | null = null;
+    const finish = (result: SpawnResult): void => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
+    };
+    if (typeof options.timeoutMs === "number" && options.timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        stderr.push(Buffer.from(`\nTimed out after ${options.timeoutMs}ms.\n`, "utf8"));
+        child.kill("SIGTERM");
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }, 2_000);
+        finish({
+          code: 124,
+          stdout: Buffer.concat(stdout).toString("utf8"),
+          stderr: Buffer.concat(stderr).toString("utf8"),
+        });
+      }, options.timeoutMs);
+    }
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      reject(err);
+    });
     child.on("close", (code) =>
-      resolve({
+      finish({
         code: code ?? 1,
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: Buffer.concat(stderr).toString("utf8"),

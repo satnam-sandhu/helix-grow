@@ -3,10 +3,84 @@ import os from "node:os";
 import path from "node:path";
 
 import { configPath } from "./config.js";
-import { captureSpawn, type SpawnCommand } from "./init.js";
+import { captureSpawn, type SpawnCommand, type SpawnOptions, type SpawnResult } from "./init.js";
+import { findBinaryOnPath } from "./opencode.js";
 
 export const RHUMB_REPO_URL = "https://github.com/satnam-sandhu/rhumb.git";
 const RHUMB_REV_FILE = ".helix-rhumb-rev";
+const RHUMB_FAILURE_FILE = ".helix-rhumb-install-failure.json";
+
+const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+const DEFAULT_INSTALL_TIMEOUT_MS = 60_000;
+const DEFAULT_INSTALL_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const PIP_TIMEOUT_SECONDS = "15";
+const PIP_RETRIES = "1";
+
+export type RhumbTimeouts = {
+  probeMs?: number;
+  installMs?: number;
+  cooldownMs?: number;
+};
+
+export type RhumbWarning = {
+  message: string;
+  rev?: string;
+};
+
+export type RhumbLocation = {
+  command: string;
+  source: "cache" | "base" | "path";
+  rev?: string;
+};
+
+function rhumbPaths(env: NodeJS.ProcessEnv): {
+  repoUrl: string;
+  cacheDir: string;
+  baseDir: string;
+  tmpDir: string;
+} {
+  const repoUrl = env.HELIX_RHUMB_REPO_URL?.trim() || RHUMB_REPO_URL;
+  const cacheDir = (
+    env.HELIX_RHUMB_VENV?.trim() ||
+    path.join(path.dirname(configPath(env)), "rhumb")
+  ).trim();
+  const baseDir = env.HELIX_RHUMB_BASE?.trim() || "/opt/rhumb";
+  const tmpDir = (
+    env.HELIX_RHUMB_TMP?.trim() || path.join(path.dirname(cacheDir), "tmp")
+  ).trim();
+  return { repoUrl, cacheDir, baseDir, tmpDir };
+}
+
+/** Find an installed Rhumb without touching the network. */
+export async function locateRhumb(
+  input: {
+    env?: NodeJS.ProcessEnv;
+    lookupBin?: (name: string) => Promise<string | null>;
+  } = {},
+): Promise<RhumbLocation | null> {
+  const env = input.env ?? process.env;
+  const { cacheDir, baseDir } = rhumbPaths(env);
+  if (hasRhumb(cacheDir)) {
+    const rev = readRhumbRev(cacheDir);
+    return {
+      command: rhumbBinPath(cacheDir),
+      source: "cache",
+      ...(rev ? { rev } : {}),
+    };
+  }
+  if (hasRhumb(baseDir)) {
+    const rev = readRhumbRev(baseDir);
+    return {
+      command: rhumbBinPath(baseDir),
+      source: "base",
+      ...(rev ? { rev } : {}),
+    };
+  }
+  const lookup =
+    input.lookupBin ?? (async (name: string) => findBinaryOnPath(name, env));
+  const found = await lookup("rhumb");
+  return found ? { command: found, source: "path" } : null;
+}
 
 const MAX_PROJECTS = 3;
 const MAX_ENDS = 12;
@@ -77,9 +151,94 @@ function rhumbEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return clean;
 }
 
+/**
+ * Bound a helper command by wall-clock time. Real spawns also receive
+ * ``timeoutMs`` so captureSpawn kills the child; the race keeps injected or
+ * wedged runners from stalling the caller.
+ */
+async function runTimed(
+  run: SpawnCommand,
+  command: string,
+  args: string[],
+  options: SpawnOptions,
+  timeoutMs: number,
+): Promise<SpawnResult> {
+  let timer: NodeJS.Timeout | null = null;
+  const timeout = new Promise<SpawnResult>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ code: 124, stderr: `Timed out after ${timeoutMs}ms.` }),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([
+      run(command, args, { ...options, timeoutMs }),
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function lastLine(text: string | undefined): string {
+  const line = (text ?? "")
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .at(-1);
+  if (!line) return "";
+  return line.length > 240 ? `${line.slice(0, 240)}…` : line;
+}
+
+function failureFilePath(cacheDir: string): string {
+  return path.join(path.dirname(cacheDir), RHUMB_FAILURE_FILE);
+}
+
+function recentInstallFailure(
+  cacheDir: string,
+  rev: string,
+  cooldownMs: number,
+): boolean {
+  if (cooldownMs <= 0) return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(failureFilePath(cacheDir), "utf8")) as {
+      cacheDir?: unknown;
+      rev?: unknown;
+      failedAt?: unknown;
+    };
+    if (raw.cacheDir !== cacheDir || raw.rev !== rev) return false;
+    if (typeof raw.failedAt !== "number") return false;
+    const age = Date.now() - raw.failedAt;
+    return age >= 0 && age < cooldownMs;
+  } catch {
+    return false;
+  }
+}
+
+function recordInstallFailure(cacheDir: string, rev: string): void {
+  try {
+    fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
+    fs.writeFileSync(
+      failureFilePath(cacheDir),
+      `${JSON.stringify({ cacheDir, rev, failedAt: Date.now() })}\n`,
+    );
+  } catch {
+    // Best effort; the timeout still bounds the next attempt.
+  }
+}
+
+function clearInstallFailure(cacheDir: string): void {
+  try {
+    fs.rmSync(failureFilePath(cacheDir), { force: true });
+  } catch {
+    // Best effort.
+  }
+}
+
 async function findPython(
   env: NodeJS.ProcessEnv,
   run: SpawnCommand,
+  probeMs: number,
 ): Promise<string | null> {
   const candidates = [
     env.HELIX_RHUMB_PYTHON?.trim(),
@@ -91,10 +250,12 @@ async function findPython(
   ].filter((candidate): candidate is string => Boolean(candidate));
   for (const candidate of candidates) {
     try {
-      const check = await run(
+      const check = await runTimed(
+        run,
         candidate,
         ["-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"],
         { cwd: os.tmpdir(), env },
+        probeMs,
       );
       if (check.code === 0) return candidate;
     } catch {
@@ -104,10 +265,13 @@ async function findPython(
   // uv-managed Pythons are not always on PATH.
   for (const version of ["3.11", ">=3.11"]) {
     try {
-      const found = await run("uv", ["python", "find", version], {
-        cwd: os.tmpdir(),
-        env,
-      });
+      const found = await runTimed(
+        run,
+        "uv",
+        ["python", "find", version],
+        { cwd: os.tmpdir(), env },
+        probeMs,
+      );
       const candidate = (found.stdout ?? "").trim().split(/\r?\n/)[0] ?? "";
       if (found.code === 0 && candidate) return candidate;
     } catch {
@@ -124,13 +288,19 @@ async function installRhumb(input: {
   rev: string;
   env: NodeJS.ProcessEnv;
   run: SpawnCommand;
-}): Promise<boolean> {
+  probeMs: number;
+  installMs: number;
+}): Promise<{ ok: boolean; error?: string }> {
   const parent = path.dirname(input.cacheDir);
   const backup = `${input.cacheDir}.prev-${process.pid}`;
   let hadCache = false;
+  let error = "";
   try {
-    const python = await findPython(input.env, input.run);
-    if (!python) return false;
+    const python = await findPython(input.env, input.run, input.probeMs);
+    if (!python) {
+      error = "no Python 3.11+ interpreter found";
+      throw new Error(error);
+    }
     fs.mkdirSync(parent, { recursive: true });
     fs.mkdirSync(input.tmpDir, { recursive: true });
     fs.rmSync(backup, { recursive: true, force: true });
@@ -138,18 +308,29 @@ async function installRhumb(input: {
       fs.renameSync(input.cacheDir, backup);
       hadCache = true;
     }
-    const created = await input.run(python, ["-m", "venv", input.cacheDir], {
-      cwd: parent,
-      env: input.env,
-    });
-    if (created.code !== 0) throw new Error(created.stderr || "venv failed");
-    const install = await input.run(
+    const created = await runTimed(
+      input.run,
+      python,
+      ["-m", "venv", input.cacheDir],
+      { cwd: parent, env: input.env },
+      input.probeMs,
+    );
+    if (created.code !== 0) {
+      error = lastLine(created.stderr) || "venv failed";
+      throw new Error(error);
+    }
+    const install = await runTimed(
+      input.run,
       pipPath(input.cacheDir),
       [
         "install",
         "--quiet",
         "--no-cache-dir",
         "--disable-pip-version-check",
+        "--retries",
+        PIP_RETRIES,
+        "--timeout",
+        PIP_TIMEOUT_SECONDS,
         `git+${input.repoUrl}@${input.rev}`,
       ],
       {
@@ -160,17 +341,20 @@ async function installRhumb(input: {
           PIP_NO_INPUT: "1",
         },
       },
+      input.installMs,
     );
     if (install.code !== 0 || !hasRhumb(input.cacheDir)) {
-      throw new Error(install.stderr || "pip install failed");
+      error = lastLine(install.stderr) || `pip install failed (exit ${install.code})`;
+      throw new Error(error);
     }
     fs.writeFileSync(
       path.join(input.cacheDir, RHUMB_REV_FILE),
       `${input.rev}\n`,
     );
     if (hadCache) fs.rmSync(backup, { recursive: true, force: true });
-    return true;
-  } catch {
+    return { ok: true };
+  } catch (err) {
+    if (!error) error = err instanceof Error ? err.message : String(err);
     fs.rmSync(input.cacheDir, { recursive: true, force: true });
     if (hadCache) {
       try {
@@ -179,7 +363,7 @@ async function installRhumb(input: {
         // Keep the caller's existing install if the restore also fails.
       }
     }
-    return false;
+    return { ok: false, error };
   }
 }
 
@@ -197,27 +381,27 @@ export async function ensureRhumb(
   input: {
     env?: NodeJS.ProcessEnv;
     run?: SpawnCommand;
+    timeouts?: RhumbTimeouts;
+    onWarning?: (warning: RhumbWarning) => void;
   } = {},
 ): Promise<string> {
   const env = input.env ?? process.env;
   const run = input.run ?? captureSpawn;
-  const repoUrl = env.HELIX_RHUMB_REPO_URL?.trim() || RHUMB_REPO_URL;
-  const cacheDir = (
-    env.HELIX_RHUMB_VENV?.trim() ||
-    path.join(path.dirname(configPath(env)), "rhumb")
-  ).trim();
-  const baseDir = env.HELIX_RHUMB_BASE?.trim() || "/opt/rhumb";
-  const tmpDir = (
-    env.HELIX_RHUMB_TMP?.trim() || path.join(path.dirname(cacheDir), "tmp")
-  ).trim();
+  const { repoUrl, cacheDir, baseDir, tmpDir } = rhumbPaths(env);
   const cleanEnv = rhumbEnv(env);
+  const probeMs = input.timeouts?.probeMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const installMs = input.timeouts?.installMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
+  const cooldownMs = input.timeouts?.cooldownMs ?? DEFAULT_INSTALL_COOLDOWN_MS;
 
   let remoteRev = "";
   try {
-    const probe = await run("git", ["ls-remote", repoUrl, "HEAD"], {
-      cwd: os.tmpdir(),
-      env: cleanEnv,
-    });
+    const probe = await runTimed(
+      run,
+      "git",
+      ["ls-remote", repoUrl, "HEAD"],
+      { cwd: os.tmpdir(), env: cleanEnv },
+      probeMs,
+    );
     if (probe.code === 0) {
       const first = (probe.stdout ?? "").trim().split(/\s+/)[0] ?? "";
       if (/^[0-9a-f]{7,40}$/i.test(first)) remoteRev = first;
@@ -239,15 +423,32 @@ export async function ensureRhumb(
     return "rhumb";
   }
 
-  const installed = await installRhumb({
-    cacheDir,
-    tmpDir,
-    repoUrl,
-    rev: remoteRev,
-    env: cleanEnv,
-    run,
-  });
-  if (installed) return rhumbBinPath(cacheDir);
+  if (recentInstallFailure(cacheDir, remoteRev, cooldownMs)) {
+    input.onWarning?.({
+      rev: remoteRev,
+      message: `Skipped Rhumb update to ${remoteRev.slice(0, 7)} after a recent install failure; using fallback Rhumb.`,
+    });
+  } else {
+    const installed = await installRhumb({
+      cacheDir,
+      tmpDir,
+      repoUrl,
+      rev: remoteRev,
+      env: cleanEnv,
+      run,
+      probeMs,
+      installMs,
+    });
+    if (installed.ok) {
+      clearInstallFailure(cacheDir);
+      return rhumbBinPath(cacheDir);
+    }
+    recordInstallFailure(cacheDir, remoteRev);
+    input.onWarning?.({
+      rev: remoteRev,
+      message: `Could not update Rhumb to ${remoteRev.slice(0, 7)}: ${installed.error ?? "install failed"}. Using fallback Rhumb.`,
+    });
+  }
   if (cacheReady) return rhumbBinPath(cacheDir);
   if (hasRhumb(baseDir)) return rhumbBinPath(baseDir);
   return "rhumb";
@@ -257,12 +458,18 @@ export async function readJourney(input: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   spawnCommand?: SpawnCommand;
+  timeouts?: RhumbTimeouts;
+  onWarning?: (warning: RhumbWarning) => void;
 }): Promise<JourneyRead> {
   const run = input.spawnCommand ?? captureSpawn;
   let command = "rhumb";
   if (!input.spawnCommand || input.spawnCommand === captureSpawn) {
     try {
-      command = await ensureRhumb({ env: input.env });
+      command = await ensureRhumb({
+        env: input.env,
+        timeouts: input.timeouts,
+        onWarning: input.onWarning,
+      });
     } catch {
       command = "rhumb";
     }
@@ -304,16 +511,6 @@ function missed(stderr: string | undefined, stdout: string | undefined): Journey
     brief,
     completeBrief: brief,
   };
-}
-
-function lastLine(text: string | undefined): string {
-  const line = (text ?? "")
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0)
-    .at(-1);
-  if (!line) return "";
-  return line.length > 240 ? `${line.slice(0, 240)}…` : line;
 }
 
 export function summarizeJourney(
