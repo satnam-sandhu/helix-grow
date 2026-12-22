@@ -10,6 +10,7 @@ import {
   parseCriticResult,
   validatePlan,
 } from "../dist/plan-validate.js";
+import { isSafeEditPath } from "../dist/edit-apply.js";
 
 function event(name, extra = {}) {
   return {
@@ -490,4 +491,21 @@ test("required KPI concepts must be mapped or explicitly unmapped", () => {
   const extraResult = validatePlan(extraUnmapped, options);
   assert.equal(extraResult.ok, false);
   assert.ok(extraResult.errors.some((error) => /activation.*not an event-mappable/.test(error)));
+});
+
+
+test("safe edit paths allow Next catch-all route directories but reject traversal", () => {
+  assert.equal(
+    isSafeEditPath(
+      "apps/web/modules/getting-started/[[...step]]/onboarding-view.tsx",
+    ),
+    true,
+  );
+  assert.equal(isSafeEditPath("src/[[...slug]]/page.tsx"), true);
+  assert.equal(isSafeEditPath("src/foo..bar.ts"), true);
+  assert.equal(isSafeEditPath("../secret.ts"), false);
+  assert.equal(isSafeEditPath("src/../secret.ts"), false);
+  assert.equal(isSafeEditPath("src/.."), false);
+  assert.equal(isSafeEditPath(".env.local"), false);
+  assert.equal(isSafeEditPath("package-lock.json"), false);
 });

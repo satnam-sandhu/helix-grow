@@ -20,7 +20,10 @@ const BANNED_EDIT_PATHS = [
 export function isSafeEditPath(file: string): boolean {
   const normalized = file.replace(/\\/g, "/").trim();
   if (!normalized) return false;
-  if (normalized.startsWith("/") || normalized.includes("..")) return false;
+  if (normalized.startsWith("/")) return false;
+  // Reject traversal segments exactly; a substring check wrongly rejects
+  // legitimate Next.js catch-all directories such as [[...step]].
+  if (normalized.split("/").some((segment) => segment === "..")) return false;
   return !BANNED_EDIT_PATHS.some((pattern) => pattern.test(normalized));
 }
 
