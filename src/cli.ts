@@ -63,6 +63,13 @@ import { scanRepoEvidence } from "./repo-scan.js";
 import { writePlanEvidence } from "./plan-evidence.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
+import {
+  UNSUPPORTED_LANGUAGE_CODE,
+  UnsupportedLanguageError,
+  assertSupportedLanguage,
+  detectUnsupportedLanguage,
+  unsupportedLanguageMessage,
+} from "./language-support.js";
 import { partitionPlanEvents } from "./event-batches.js";
 import { applyPlanEdits, isCliOwnedEditPath, verifyMigrationInventory } from "./edit-apply.js";
 import { buildExistingInventory } from "./plan-inventory.js";
@@ -1831,6 +1838,28 @@ async function init(
 ): Promise<number> {
   const ready = await signedIn(io, flags, client, config, env, file, apiUrl, options);
   if (typeof ready === "number") return ready;
+  const unsupported = detectUnsupportedLanguage(
+    installRoot(flags.installDir, process.cwd()),
+  );
+  if (unsupported) {
+    const message = unsupportedLanguageMessage(unsupported);
+    if (flags.json) {
+      emit(
+        io,
+        true,
+        {
+          ok: false,
+          error: message,
+          error_code: UNSUPPORTED_LANGUAGE_CODE,
+          language: unsupported,
+        },
+        message,
+      );
+    } else {
+      io.stderr(`${message}\n`);
+    }
+    return 1;
+  }
   const prepared = await prepareSetup({
     io,
     flags,
@@ -3779,6 +3808,10 @@ async function cloudInit(
     const message = err instanceof Error ? err.message : String(err);
     view.fail(step, message, errorLog(err));
     const failed: Record<string, unknown> = { status: "failed", error: message };
+    if (err instanceof UnsupportedLanguageError) {
+      failed.error_code = err.code;
+      failed.language = err.language;
+    }
     if (activePlan) {
       failed.plan = planMetadataSummary(activePlan);
       failed.planHash = activePlan.planHash ?? null;
@@ -3794,6 +3827,9 @@ async function cloudInit(
         {
           ok: false,
           error: message,
+          ...(err instanceof UnsupportedLanguageError
+            ? { error_code: err.code, language: err.language }
+            : {}),
           ...(activePlan ? planResultFields(activePlan) : {}),
           ...(activeTrack ? { track: activeTrack } : {}),
         },
@@ -3804,6 +3840,7 @@ async function cloudInit(
   };
 
   try {
+    assertSupportedLanguage(dir);
     // A retry should update the existing instrumentation PR, not open another
     // one. Start from the remote branch when it already exists.
     const remote = await gitRun(spawnCommand, dir, env, [
@@ -4426,6 +4463,9 @@ async function cloudInit(
   } catch (err) {
     if (err instanceof LoggedError && (err as TrackError).track) {
       activeTrack = (err as TrackError).track ?? activeTrack;
+    }
+    if (err instanceof UnsupportedLanguageError) {
+      return stop("plan", err);
     }
     // Plan-only runs do not have a `track` step. Using it here made the TUI
     // throw "Unknown step track" and hide the real plan error (for example a

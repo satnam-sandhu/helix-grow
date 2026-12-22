@@ -4705,6 +4705,62 @@ function seedDeterministicCloudRepo(root) {
   );
 }
 
+test("init --cloud rejects an unsupported repository language before planning", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-cloud-unsupported-"));
+  fs.mkdirSync(path.join(root, "app/src/main/kotlin/com/example"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "app/src/main/kotlin/com/example/MainActivity.kt"),
+    "class MainActivity\n",
+  );
+  fs.writeFileSync(path.join(root, "build.gradle.kts"), "plugins {}\n");
+  const resultFile = path.join(root, "result.json");
+  let spawned = 0;
+  const io = capture();
+  const code = await run(
+    ["init", "--cloud", "--plan-only", "--install-dir", root, "--json"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_PROJECT_NAME: "ArchiveTune",
+        HELIX_PLAN_TIER: "pro",
+        HELIX_GATEWAY_TOKEN: "hx_run_init",
+        HELIX_CAULDRON_KEY: "hx_live_testkey",
+        HELIX_CAULDRON_INGEST_URL: "http://ingest.test",
+        HELIX_PRODUCT_DNA: JSON.stringify({
+          complete: true,
+          answers: { product_name: "ArchiveTune" },
+        }),
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_init",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: [],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: async () => {
+        spawned += 1;
+        return { code: 0, stdout: "" };
+      },
+      lookupBin: async () => null,
+    },
+  );
+
+  assert.equal(code, 1);
+  assert.equal(spawned, 0);
+  const stdout = JSON.parse(io.out.join(""));
+  assert.equal(stdout.error_code, "unsupported_language");
+  assert.equal(stdout.language, "Kotlin");
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, "Kotlin is currently not supported. Support coming soon.");
+  assert.equal(result.error_code, "unsupported_language");
+  assert.equal(result.language, "Kotlin");
+});
+
 test("init --cloud --plan-only keeps the v3 deterministic execution contract in result.json", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-cloud-plan-contract-"));
   seedDeterministicCloudRepo(root);
