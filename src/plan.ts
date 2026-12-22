@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { isSafeEditPath } from "./edit-apply.js";
 import { ensureHelixGitignored } from "./gitignore.js";
 import {
   formatRepoEvidence,
@@ -476,6 +477,11 @@ export function planBrief(input: PlanBriefInput): string {
             ...sdkApiLines,
           ]
         : []),
+    ...(v3
+      ? [
+          "implementation.fallbackTasks[].files may only list application source files. Never list package.json, lockfiles (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock, bun.lockb), .env files, or .helix paths; omit files when unsure.",
+        ]
+      : []),
     ...mode,
     ...outcomes,
     "The Rhumb map is a head start. Use the complete map and evidence file to cover its routes without re-reading every route file.",
@@ -1457,16 +1463,23 @@ function parseImplementation(value: unknown): ImplementationPlan | undefined {
         const id = nonEmptyString(item.id);
         const prompt = nonEmptyString(item.prompt);
         if (!id || !prompt) return [];
+        const declaredFiles = Array.isArray(item.files)
+          ? item.files.flatMap((file) => {
+              const text = nonEmptyString(file);
+              return text ? [text] : [];
+            })
+          : [];
+        // The planner sometimes names lockfiles or env files in fallback scope.
+        // They are not safe to edit, so drop them instead of failing the whole
+        // plan validation; a task whose only files are unsafe is dropped.
+        const safeFiles = [
+          ...new Set(declaredFiles.filter((file) => isSafeEditPath(file))),
+        ];
+        if (declaredFiles.length > 0 && safeFiles.length === 0) return [];
         return [{
           id,
           prompt,
-          ...(Array.isArray(item.files)
-            ? {
-                files: item.files
-                  .map((file) => nonEmptyString(file))
-                  .filter((file) => file.length > 0),
-              }
-            : {}),
+          ...(safeFiles.length > 0 ? { files: safeFiles } : {}),
           ...(nonEmptyString(item.event) ? { event: nonEmptyString(item.event) } : {}),
           ...(typeof item.maxAttempts === "number" && item.maxAttempts > 0
             ? { maxAttempts: Math.floor(item.maxAttempts) }

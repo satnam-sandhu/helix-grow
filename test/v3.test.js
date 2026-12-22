@@ -145,6 +145,67 @@ test("v3 plan uses existing names first, auto-completes migration inventory, and
   assert.equal("funnelGaps" in upload, false);
 });
 
+test("completePlan drops unsafe fallback task paths instead of failing validation", () => {
+  const plan = completePlan({
+    mode: "instrument",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Studio",
+    answers: {},
+    journey: { projects: [{ framework: "next", ends: { "/chat": [["/", "/chat"]] } }] },
+    planVersion: 3,
+    model: {
+      summary: "Instrument the core journey with a bounded fallback task.",
+      ahaEnds: ["/chat"],
+      events: [
+        event("opened_app", "/", "Open app.", { origin: "new" }),
+        event("saw_answer", "/chat", "See answer.", { origin: "new" }),
+      ],
+      funnels: [funnel("activation", "opened_app", "saw_answer")],
+      funnelGaps: [
+        { bucket: "acquisition", reason: "No separate entry event." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "insert_only",
+        edits: [],
+        fallbackTasks: [
+          {
+            id: "app-fallback",
+            prompt: "Wire the chat answer event in src/App.tsx.",
+            event: "opened_app",
+            files: [
+              "src/App.tsx",
+              ".env.local",
+              "package-lock.json",
+              "bun.lock",
+              "src/App.tsx",
+            ],
+          },
+          {
+            id: "answer-fallback",
+            prompt: "Wire the answer event in src/Chat.tsx.",
+            event: "saw_answer",
+            files: ["src/Chat.tsx"],
+          },
+          {
+            id: "banned-only",
+            prompt: "Update only env and lock files.",
+            files: [".env.production", "pnpm-lock.yaml"],
+          },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(
+    plan.implementation.fallbackTasks.map((task) => task.id),
+    ["app-fallback", "answer-fallback"],
+  );
+  assert.deepEqual(plan.implementation.fallbackTasks[0].files, ["src/App.tsx"]);
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, true, validation.errors.join("\n"));
+});
+
 test("v3 validation rejects >1 funnel per bucket, route placeholders, missing gaps, and missing migration coverage", () => {
   const inventory = buildExistingInventory({
     filesScanned: 1,

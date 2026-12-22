@@ -22,6 +22,8 @@ test("generated semantic ontology exposes canonical concept ids and entity types
   assert.equal(isSemanticConcept("activation"), true);
   assert.equal(isSemanticConcept("revenue"), true);
   assert.equal(isSemanticConcept("visit"), true);
+  assert.equal(isSemanticConcept("retention_return"), true);
+  assert.equal(canonicalSemanticConcept("cohort_users_with_value_action_d7"), "retention_return");
   assert.equal(isSemanticConcept("unique_visitors"), false);
   assert.equal(isSemanticConcept("session_start"), false);
   assert.equal(isSemanticConcept("not_a_concept"), false);
