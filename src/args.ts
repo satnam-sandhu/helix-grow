@@ -58,6 +58,33 @@ function takeValue(argv: string[], index: number, name: string): string {
   return next;
 }
 
+/** True for a bare `grow init`, which opens the TUI init wizard on a terminal. */
+export function isInitTuiEntry(argv: string[]): boolean {
+  let parsed: Parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch {
+    return false;
+  }
+  if (parsed.kind !== "init") return false;
+  const flags = parsed.flags;
+  return (
+    !flags.json &&
+    !flags.yes &&
+    !flags.cloud &&
+    !flags.planOnly &&
+    !flags.apply &&
+    !flags.noPush &&
+    !flags.verbose &&
+    !flags.project &&
+    !flags.installDir &&
+    !flags.apiUrl &&
+    !flags.branch &&
+    !flags.keepExisting &&
+    !flags.localCapture
+  );
+}
+
 export function parseArgs(argv: string[]): Parsed {
   const flags: GlobalFlags = { ...EMPTY_FLAGS };
   const positionals: string[] = [];

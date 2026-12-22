@@ -86,11 +86,12 @@ Settings are stored in `~/.helix/grow.json` under `tui`.
 The TUI is skipped when stdout is not a terminal, `CI` is set, `TERM=dumb`, or
 `--plain` is passed. `--json` remains the machine-readable path.
 
-The TUI's **Instrument** action opens the init flow inside the TUI: pick the
-Product DNA project, confirm or edit the repository path, and choose migrate or
-keep when existing instrumentation is detected. Then it runs `grow init` and
-shows the step timeline. Pass `--keep-existing` to the terminal command to skip
-the migration prompt and keep rival instrumentation.
+The TUI's **Instrument** action and `grow init` in a terminal both open the init
+flow inside the TUI: pick the Product DNA project, confirm or edit the repository
+path, and choose migrate or keep when existing instrumentation is detected. Then
+it runs the init command and shows the step timeline. Use `--plain` or `--json`,
+or pass init flags, for the classic CLI path. Pass `--keep-existing` with
+`--yes` to skip the migration prompt and keep rival instrumentation.
 
 ## Quick start
 

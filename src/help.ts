@@ -23,6 +23,7 @@ Authenticate to the same Helix account as the dashboard, bind a project, and ins
 Customer analytics is Helix Cauldron. This CLI does not install PostHog.
 
 Run grow with no arguments in a repository to open the interactive TUI.
+Run grow init in a terminal to open the interactive init flow inside the TUI.
 Use --plain to force the classic output, or --json for machine-readable stdout.
 
 Auth

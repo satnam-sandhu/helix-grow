@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseArgs } from "../dist/args.js";
+import { isInitTuiEntry, parseArgs } from "../dist/args.js";
 
 test("parses project use and global flags", () => {
   const parsed = parseArgs(["project", "use", "proj_1", "--json", "--api-url", "http://engine"]);
@@ -58,6 +58,20 @@ test("parses --branch only with experiment implement", () => {
   assert.equal(parseArgs(["init", "--branch", "helix/custom"]).kind, "error");
   assert.equal(parseArgs(["exp", "list", "--branch", "helix/custom"]).kind, "error");
   assert.equal(parseArgs(["exp", "implement", "A1", "--branch="]).kind, "error");
+});
+
+test("routes bare init to the TUI but keeps flags on the classic path", () => {
+  assert.equal(isInitTuiEntry(["init"]), true);
+  assert.equal(isInitTuiEntry(["init", "--yes"]), false);
+  assert.equal(isInitTuiEntry(["init", "--json"]), false);
+  assert.equal(isInitTuiEntry(["init", "--project", "proj_2"]), false);
+  assert.equal(isInitTuiEntry(["init", "--install-dir", "/tmp/app"]), false);
+  assert.equal(isInitTuiEntry(["init", "--plan-only"]), false);
+  assert.equal(isInitTuiEntry(["init", "--apply"]), false);
+  assert.equal(isInitTuiEntry(["init", "--cloud"]), false);
+  assert.equal(isInitTuiEntry(["init", "--keep-existing"]), false);
+  assert.equal(isInitTuiEntry(["whoami"]), false);
+  assert.equal(isInitTuiEntry([]), false);
 });
 
 test("parses --keep-existing only with init", () => {

@@ -43,13 +43,17 @@ type RunRequest = {
   back: Screen;
 };
 
-export async function startTui(): Promise<number> {
-  const { waitUntilExit } = render(<App />, { exitOnCtrlC: false });
+export async function startTui(options?: {
+  initialScreen?: "init";
+}): Promise<number> {
+  const { waitUntilExit } = render(<App initialScreen={options?.initialScreen} />, {
+    exitOnCtrlC: false,
+  });
   await waitUntilExit();
   return 0;
 }
 
-export function App() {
+export function App({ initialScreen }: { initialScreen?: "init" } = {}) {
   const { exit } = useApp();
   const [context, setContext] = useState<TuiContext | null>(null);
   const [screen, setScreen] = useState<Screen>("boot");
@@ -79,7 +83,15 @@ export function App() {
           animations: next.config.tui?.animations !== false,
         });
         setBootError(next.error);
-        setScreen(!next.user ? "login" : !next.project ? "projects" : "home");
+        setScreen(
+          !next.user
+            ? "login"
+            : !next.project
+              ? "projects"
+              : initialScreen === "init"
+                ? "init"
+                : "home",
+        );
       } catch (err) {
         if (!active) return;
         setBootError(err instanceof Error ? err.message : String(err));
