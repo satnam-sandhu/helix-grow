@@ -15,6 +15,7 @@ import { Home } from "./screens/Home.js";
 import { Experiments } from "./screens/Experiments.js";
 import { ExperimentDetail } from "./screens/ExperimentDetail.js";
 import { BranchInput } from "./screens/BranchInput.js";
+import { Init } from "./screens/Init.js";
 import { Projects } from "./screens/Projects.js";
 import { Settings } from "./screens/Settings.js";
 import { Help } from "./screens/Help.js";
@@ -28,6 +29,7 @@ type Screen =
   | "experiments"
   | "experiment"
   | "implement"
+  | "init"
   | "projects"
   | "settings"
   | "help"
@@ -228,6 +230,17 @@ export function App() {
     );
   }
 
+  if (screen === "init") {
+    return (
+      <Init
+        context={context}
+        settings={settings}
+        onBack={() => setScreen("home")}
+        onStart={(args) => startRun("Instrumenting", args, "home")}
+      />
+    );
+  }
+
   if (screen === "experiment" && card) {
     return (
       <ExperimentDetail
@@ -290,11 +303,7 @@ export function App() {
             setScreen("projects");
             return;
           }
-          startRun(
-            "Instrumenting",
-            ["init", "--yes", "--install-dir", context.repo, "--project", context.project.id],
-            "home",
-          );
+          setScreen("init");
         }}
         onDoctor={() => startRun("Doctor", ["doctor"], "home")}
         onProjects={() => setScreen("projects")}

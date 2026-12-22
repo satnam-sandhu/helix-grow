@@ -13,6 +13,7 @@ import { Settings } from "../dist/tui/screens/Settings.js";
 
 process.env.GROW_NO_SOUND = "1";
 import { Experiments } from "../dist/tui/screens/Experiments.js";
+import { Init } from "../dist/tui/screens/Init.js";
 import { Home } from "../dist/tui/screens/Home.js";
 import { BranchInput } from "../dist/tui/screens/BranchInput.js";
 import { Timeline } from "../dist/tui/components/Timeline.js";
@@ -234,6 +235,113 @@ test("branch input defaults to the experiment branch and submits it", async () =
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual(submitted, ["helix/experiment-a2x"]);
   view.unmount();
+});
+
+test("init wizard picks a ready project, confirms the repo, and passes keep-existing", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-tui-init-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { "posthog-js": "1.200.0" } }),
+  );
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src/analytics.ts"), 'posthog.capture("old_event");\n');
+  const started = [];
+  const initContext = {
+    ...context(),
+    project: { id: "proj_1", name: "nitrostudio", productDnaComplete: true },
+    repo: root,
+    orgs: [
+      {
+        id: "org_1",
+        name: "Nitro",
+        planTier: "pro",
+        projects: [
+          { id: "proj_1", name: "nitrostudio", productDnaComplete: true },
+          { id: "proj_2", name: "Draft", productDnaComplete: false },
+        ],
+      },
+    ],
+  };
+  const view = render(
+    React.createElement(Init, {
+      context: initContext,
+      settings: { sound: false, animations: false },
+      onBack: () => {},
+      onStart: (args) => started.push(args),
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  let text = frame(view);
+  assert.match(text, /Choose the Helix project to instrument/);
+  assert.match(text, /nitrostudio/);
+  assert.doesNotMatch(text, /Draft/);
+
+  view.stdin.write("\r");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  text = frame(view);
+  assert.match(text, /Link nitrostudio to this repository/);
+  assert.match(text, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+  view.stdin.write("\r");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  text = frame(view);
+  assert.match(text, /Existing instrumentation detected/);
+  assert.match(text, /PostHog/);
+  assert.match(text, /Keep existing instrumentation/);
+
+  view.stdin.write("\u001b[B");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  view.stdin.write("\r");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(started, [
+    ["init", "--yes", "--install-dir", root, "--project", "proj_1", "--keep-existing"],
+  ]);
+  view.unmount();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("init wizard starts migration by default when existing instrumentation is found", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-tui-init-migrate-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { "posthog-js": "1.200.0" } }),
+  );
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src/analytics.ts"), 'posthog.capture("old_event");\n');
+  const started = [];
+  const initContext = {
+    ...context(),
+    project: { id: "proj_1", name: "nitrostudio", productDnaComplete: true },
+    repo: root,
+    orgs: [
+      {
+        id: "org_1",
+        name: "Nitro",
+        planTier: "pro",
+        projects: [{ id: "proj_1", name: "nitrostudio", productDnaComplete: true }],
+      },
+    ],
+  };
+  const view = render(
+    React.createElement(Init, {
+      context: initContext,
+      settings: { sound: false, animations: false },
+      onBack: () => {},
+      onStart: (args) => started.push(args),
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  view.stdin.write("\r");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  view.stdin.write("\r");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  view.stdin.write("\r");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(started, [
+    ["init", "--yes", "--install-dir", root, "--project", "proj_1"],
+  ]);
+  view.unmount();
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("the timeline renders done, active, and failed steps", () => {

@@ -60,6 +60,17 @@ test("parses --branch only with experiment implement", () => {
   assert.equal(parseArgs(["exp", "implement", "A1", "--branch="]).kind, "error");
 });
 
+test("parses --keep-existing only with init", () => {
+  const parsed = parseArgs(["init", "--yes", "--keep-existing", "--json"]);
+  assert.equal(parsed.kind, "init");
+  if (parsed.kind === "init") {
+    assert.equal(parsed.flags.yes, true);
+    assert.equal(parsed.flags.keepExisting, true);
+  }
+  assert.equal(parseArgs(["whoami", "--keep-existing"]).kind, "error");
+  assert.equal(parseArgs(["exp", "list", "--keep-existing"]).kind, "error");
+});
+
 test("parses the two cloud init stages", () => {
   const plan = parseArgs(["init", "--cloud", "--plan-only", "--json"]);
   assert.equal(plan.kind, "init");

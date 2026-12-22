@@ -2720,6 +2720,81 @@ test("init keeps rival instrumentation and only saves funnels when migration is 
   assert.equal(body.ingestUrl, null);
 });
 
+test("init --yes --keep-existing keeps rival instrumentation without prompting", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-keep-existing-"));
+  const file = path.join(root, "grow.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      apiUrl: "http://engine.test",
+      accessToken: "cookie-token",
+      tokenType: "cookie",
+      projectId: "proj_1",
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { "posthog-js": "1.200.0" } }),
+  );
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "src/analytics.ts"),
+    'posthog.capture("old_event");\nposthog.capture("old_aha");\n',
+  );
+  const spawned = [];
+  const io = capture();
+  const code = await run(
+    ["init", "--install-dir", root, "--yes", "--keep-existing", "--json"],
+    {
+      io: io.io,
+      configFile: file,
+      env: {},
+      fetchImpl: async (url) => {
+        const href = String(url);
+        if (href.endsWith("/auth/me")) return json(mePayload());
+        if (href.endsWith("/product-dna")) return json(dnaPayload());
+        if (href.endsWith("/journeys")) return json({ id: "journey_1" }, 201);
+        if (href.endsWith("/grow/funnels")) return savedFunnels();
+        if (href.endsWith("/grow/gateway-token") || href.endsWith("/expire")) return json(gatewayToken());
+        if (href.endsWith("/cauldron/stream") || href.endsWith("/cauldron/keys")) {
+          return new Response("should not mint a key", { status: 500 });
+        }
+        return new Response("nope", { status: 404 });
+      },
+      lookupBin: async (name) => (name === "opencode" || name === "rhumb" ? `/usr/bin/${name}` : null),
+      spawnCommand: async (command, args, options) => {
+        spawned.push(command);
+        if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+        if (command === "opencode" && planPrompt(args)) {
+          writeDraft(options.cwd, {
+            summary: "Keep PostHog.",
+            ahaEnds: ["/chat"],
+            events: [
+              { name: "old_event", route: "/", why: "Existing PostHog event." },
+              { name: "old_aha", route: "/chat", why: "Existing PostHog aha." },
+            ],
+            funnels: [sampleFunnel("old_event", "old_aha")],
+          });
+          return { code: 0 };
+        }
+        return { code: 0 };
+      },
+      prompt: async () => {
+        throw new Error("should not prompt");
+      },
+    },
+  );
+  assert.equal(code, 0);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, ".helix/grow-plan.json"), "utf8"));
+  assert.equal(saved.mode, "funnels-only");
+  assert.deepEqual(spawned, ["rhumb", "opencode"]);
+  const body = JSON.parse(io.out.join(""));
+  assert.equal(body.ok, true);
+  assert.equal(body.mode, "funnels-only");
+  assert.equal(body.migrated, false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test("init migrates rival instrumentation and fills gaps when migration is accepted", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-migrate-rival-"));
   const file = path.join(root, "grow.json");

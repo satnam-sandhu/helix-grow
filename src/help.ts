@@ -62,6 +62,7 @@ Flags
   --verbose         After a step, print the tool log that is hidden by default
   --yes             Accept the project, repository, and migration choice without asking
   --project <id>    With init: use this project without asking (needs Product DNA complete)
+  --keep-existing   With init: keep existing instrumentation and only save funnels (never migrate)
   --plan-only       With init (local or --cloud): plan and save only; no source edits or key minting
   --apply           With init (local or --cloud): apply the existing approved plan after hash/critic checks
   --no-push         With init --cloud: commit the instrumentation locally and stage it; no branch push

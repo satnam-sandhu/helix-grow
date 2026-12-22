@@ -17,6 +17,8 @@ export type GlobalFlags = {
   noPush?: boolean;
   /** verify-events: run repo scripts against a local Cauldron-compatible capture listener. */
   localCapture?: boolean;
+  /** init: keep existing rival instrumentation and only save funnels (never migrate). */
+  keepExisting?: boolean;
 };
 
 export type Parsed =
@@ -105,6 +107,10 @@ export function parseArgs(argv: string[]): Parsed {
     }
     if (arg === "--local-capture") {
       flags.localCapture = true;
+      continue;
+    }
+    if (arg === "--keep-existing") {
+      flags.keepExisting = true;
       continue;
     }
     if (arg === "--api-url") {
@@ -196,6 +202,9 @@ export function parseArgs(argv: string[]): Parsed {
   }
   if (flags.localCapture && positionals[0] !== "verify-events") {
     return { kind: "error", message: "--local-capture is only valid with grow verify-events" };
+  }
+  if (flags.keepExisting && positionals[0] !== "init") {
+    return { kind: "error", message: "--keep-existing is only valid with grow init" };
   }
   if (flags.branch !== undefined) {
     if (flags.branch.trim().length === 0) {

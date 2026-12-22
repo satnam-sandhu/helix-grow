@@ -33,7 +33,7 @@ const DETAILS: Record<
       "OpenCode drafts the plan, then edits the code",
       "Checkpoints let a later run resume",
     ],
-    tip: "This runs grow init --yes for the linked project.",
+    tip: "Pick the project, repository, and migration choice, then grow init runs.",
   },
   doctor: {
     title: "Doctor",

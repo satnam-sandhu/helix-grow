@@ -537,6 +537,7 @@ async function chooseMigration(
   detection: InstrumentationDetection,
 ): Promise<boolean> {
   const names = detection.providers.map((provider) => provider.name).join(", ");
+  if (flags.keepExisting) return false;
   if (flags.yes) return true;
   const answer = (
     await ask(
