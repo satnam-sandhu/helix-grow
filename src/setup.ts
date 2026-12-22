@@ -18,6 +18,7 @@ import {
   type SpawnCommand,
 } from "./init.js";
 import { applyMigrationRecipe } from "./migration-recipe.js";
+import { openCodeMissingMessage, resolveOpenCode } from "./opencode.js";
 import type { IO } from "./output.js";
 import {
   PLAN_FILE,
@@ -75,7 +76,7 @@ export async function prepareSetup(input: {
   env: NodeJS.ProcessEnv;
   cwd: string;
   fetchImpl?: typeof fetch;
-  lookupBin: (name: string) => Promise<string | null>;
+  lookupBin?: (name: string) => Promise<string | null>;
   spawnCommand?: SpawnCommand;
   requireOpenCode: boolean;
   reporter?: RunReporter;
@@ -162,8 +163,16 @@ export async function prepareSetup(input: {
     },
   });
 
-  if (input.requireOpenCode && !(await input.lookupBin("opencode"))) {
-    throw new Error("opencode is not on PATH.");
+  if (input.requireOpenCode) {
+    let opencode;
+    try {
+      opencode = await resolveOpenCode({ env: input.env, lookupBin: input.lookupBin });
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : String(err));
+    }
+    if (!opencode) {
+      throw new Error(openCodeMissingMessage());
+    }
   }
 
   const saved = readApprovedPlan(dir);

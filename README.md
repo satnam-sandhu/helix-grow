@@ -11,8 +11,10 @@ Design notes live in the Helix repo at `docs/GROW_CLI_SOLUTION_PROPOSAL.md`.
 **Not published to npm yet — coming soon.** For now, install it globally from
 this repository.
 
-Requires Node 22 or newer, `git`, and Python 3.11+. Experiment implementation
-also needs `opencode` on PATH. The CLI installs and updates Rhumb itself from
+Requires Node 22 or newer, `git`, and Python 3.11+. OpenCode is bundled via the
+exact-pinned `@opencode/cli` dependency in `package.json`, so no global
+`opencode` install is needed. Set `HELIX_OPENCODE_BIN` only to override the
+bundled binary for debugging. The CLI installs and updates Rhumb itself from
 `https://github.com/satnam-sandhu/rhumb.git` under `~/.helix/rhumb`, checking
 GitHub `HEAD` each time it maps journeys (override the location/source with
 `HELIX_RHUMB_VENV` / `HELIX_RHUMB_REPO_URL`).
@@ -311,6 +313,7 @@ The CLI ships pointed at the deployed Helix, not at a laptop:
 | Engine API (every command) | `https://helix-engine.wekan.company` | `--api-url <url>`, then `HELIX_API_URL`, then a non-loopback `apiUrl` pinned in `~/.helix/grow.json` |
 | Cauldron ingest (the installed SDK) | `https://helix-cauldron-ingest.wekan.company` | `createClient({ key, host })`, then `CAULDRON_HOST` / `HELIX_CAULDRON_HOST` |
 | SDK dependency spec | `helix-cauldron@0.1.0` | `HELIX_CAULDRON_SDK_SPEC=helix-cauldron@<version>`, a tarball URL, or a `file:` path |
+| OpenCode binary | bundled `@opencode/cli` exact pin | `HELIX_OPENCODE_BIN=/path/to/opencode` |
 
 `grow init` writes the project's `CAULDRON_HOST` into `.env.local` with the key,
 so a customer app follows whichever engine issued the key. The SDK default only

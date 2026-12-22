@@ -9,6 +9,7 @@ import { PLAN_FILE, type MigrationPlan, type PlanEvent, type PlanMode } from "./
 import { CLOUD_INGEST_URL, isLoopbackUrl } from "./config.js";
 import { parseModelPricing, pricingLabel, type ModelPricing } from "./model-cost.js";
 import { createOpenCodeStream } from "./opencode-json.js";
+import { launchOpenCodeCommand } from "./opencode.js";
 import type { RunTrace } from "./trace.js";
 
 export const SDK_PACKAGE = "helix-cauldron";
@@ -550,9 +551,16 @@ export async function launchOpenCode(input: {
   traceLabel?: string;
   traceContext?: Record<string, unknown>;
   spawnCommand?: SpawnCommand;
+  /** Explicit OpenCode executable; defaults to the bundled @opencode/cli binary. */
+  binary?: string;
 }): Promise<SpawnResult> {
   ensureHelixGitignored(input.cwd);
   const run = input.spawnCommand ?? defaultSpawn;
+  const command = launchOpenCodeCommand({
+    env: input.env,
+    injectedSpawn: Boolean(input.spawnCommand),
+    explicit: input.binary,
+  });
   const trace = input.trace;
   const stage = input.stage ?? "plan";
   const label = (input.traceLabel ?? input.stage ?? "opencode")
@@ -570,7 +578,7 @@ export async function launchOpenCode(input: {
     stage,
     model: input.model,
     sessionId: input.sessionId ?? null,
-    command: "opencode",
+    command,
     args: [
       "run",
       "--standalone",
@@ -720,7 +728,7 @@ export async function launchOpenCode(input: {
     { pricing: input.modelPricing },
   );
   try {
-    const result = await run("opencode", args, {
+    const result = await run(command, args, {
       cwd: input.cwd,
       env,
       onData: (streamName, chunk) => {

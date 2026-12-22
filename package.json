@@ -52,6 +52,7 @@
     "typescript": "^5.8.3"
   },
   "dependencies": {
+    "@opencode/cli": "2.4.2",
     "ink": "^8.0.0",
     "react": "^19.3.1"
   }

@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 
 import { parseArgs, type GlobalFlags, type Parsed } from "./args.js";
 import { browserLogin } from "./browser-login.js";
@@ -92,6 +90,11 @@ import {
   type ValidationFailure,
 } from "./validate-ladder.js";
 import { prepareSetup } from "./setup.js";
+import {
+  findBinaryOnPath,
+  openCodeMissingMessage,
+  resolveOpenCode,
+} from "./opencode.js";
 import { HELP, VERSION } from "./help.js";
 import { refreshSession } from "./session-refresh.js";
 import {
@@ -122,8 +125,6 @@ import { readJourney } from "./rhumb.js";
 import { beginRun, errorLog, LoggedError, toolLog, type GrowRun, type RunReporter } from "./tui.js";
 import { findProject, type WhoAmI } from "./session.js";
 import { createRunTrace, type RunTrace, type TraceSummary } from "./trace.js";
-
-const execFileAsync = promisify(execFile);
 
 export type RunOptions = {
   io?: IO;
@@ -292,7 +293,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       case "project-use":
         return await projectUse(io, parsed.flags, client, file, config, apiUrl, parsed.id);
       case "doctor":
-        return await doctor(io, parsed.flags, client, config, runOptions.lookupBin ?? whichBin);
+        return await doctor(io, parsed.flags, client, config, runOptions.lookupBin, env);
       case "init":
         return parsed.flags.cloud
           ? await cloudInit(io, parsed.flags, env, runOptions)
@@ -598,7 +599,8 @@ async function doctor(
   flags: GlobalFlags,
   client: ReturnType<typeof createClient>,
   config: GrowConfig,
-  lookupBin: (name: string) => Promise<string | null>,
+  lookupBin: ((name: string) => Promise<string | null>) | undefined,
+  env: NodeJS.ProcessEnv,
 ): Promise<number> {
   const checks: Check[] = [];
   let me: WhoAmI | null = null;
@@ -679,13 +681,29 @@ async function doctor(
     detail: "Minted per Grow run once the engine gateway exists",
   });
 
-  const opencode = await lookupBin("opencode");
-  checks.push(
-    opencode
-      ? { name: "OpenCode", state: "ok", detail: opencode }
-      : { name: "OpenCode", state: "warn", detail: "opencode is not on PATH" },
-  );
-  const rhumb = await lookupBin("rhumb");
+  try {
+    const opencode = await resolveOpenCode({ env, lookupBin });
+    checks.push(
+      opencode
+        ? {
+            name: "OpenCode",
+            state: "ok",
+            detail:
+              opencode.source === "bundled"
+                ? `${opencode.command} (bundled @opencode/cli@${opencode.version})`
+                : opencode.command,
+          }
+        : { name: "OpenCode", state: "warn", detail: openCodeMissingMessage() },
+    );
+  } catch (err) {
+    checks.push({
+      name: "OpenCode",
+      state: "fail",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const lookup = lookupBin ?? whichBin;
+  const rhumb = await lookup("rhumb");
   checks.push(
     rhumb
       ? { name: "Rhumb", state: "ok", detail: rhumb }
@@ -1870,7 +1888,7 @@ async function init(
     env,
     cwd: process.cwd(),
     fetchImpl: options.fetchImpl,
-    lookupBin: options.lookupBin ?? whichBin,
+    lookupBin: options.lookupBin,
     spawnCommand: options.spawnCommand,
     requireOpenCode: true,
     reporter: options.reporter,
@@ -3053,7 +3071,9 @@ async function experimentImplement(
   const planFile = experimentPlanFile(card.experimentId);
   const planPath = path.join(dir, planFile);
 
-  if (!(await lookup("opencode"))) throw new Error("opencode is not on PATH.");
+  if (!(await resolveOpenCode({ env, lookupBin: options.lookupBin }))) {
+    throw new Error(openCodeMissingMessage());
+  }
   if (!completed.has("track")) {
     await assertExperimentBranch({ dir, env, branch, spawnCommand });
   }
@@ -4770,11 +4790,5 @@ async function selectInstaller(
 }
 
 async function whichBin(name: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync("which", [name]);
-    const found = stdout.trim().split("\n")[0];
-    return found || null;
-  } catch {
-    return null;
-  }
+  return findBinaryOnPath(name);
 }
