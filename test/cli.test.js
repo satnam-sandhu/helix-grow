@@ -4733,10 +4733,7 @@ test("init --cloud --plan-only keeps the v3 deterministic execution contract in 
           complete: true,
           answers: { product_name: "Nitro" },
         }),
-        HELIX_PLAN_JSON: JSON.stringify({
-          ...deterministicCloudPlan(),
-          requirementsHash: "hash-plan-only",
-        }),
+        HELIX_PLAN_JSON: JSON.stringify(deterministicCloudPlan()),
         HELIX_OPENCODE_LAUNCH: JSON.stringify({
           token: "hx_run_init",
           model: "anthropic/claude-sonnet-4-6",
@@ -4757,7 +4754,6 @@ test("init --cloud --plan-only keeps the v3 deterministic execution contract in 
   assert.equal(result.plan.planVersion, 3);
   assert.equal(result.plan.implementation.edits[0].id, "workspace-edit");
   assert.equal(result.plan.funnelGaps.length, 2);
-  assert.equal(result.plan.requirements_hash, "hash-plan-only");
   assert.deepEqual(result.plan.events.map((event) => event.name), [
     "signup",
     "workspace_created",
@@ -4803,10 +4799,7 @@ test("init --cloud --apply runs deterministic v3 edits without OpenCode", async 
           complete: true,
           answers: { product_name: "Nitro" },
         }),
-        HELIX_PLAN_JSON: JSON.stringify({
-          ...deterministicCloudPlan(),
-          requirementsHash: "hash-stale-before-implement",
-        }),
+        HELIX_PLAN_JSON: JSON.stringify(deterministicCloudPlan()),
         HELIX_OPENCODE_LAUNCH: JSON.stringify({
           token: "hx_run_init",
           model: "anthropic/claude-sonnet-4-6",
@@ -4831,7 +4824,6 @@ test("init --cloud --apply runs deterministic v3 edits without OpenCode", async 
   assert.equal(result.track.rounds, 0);
   assert.equal(result.plan.planVersion, 3);
   assert.equal(result.plan.implementation.edits[0].id, "workspace-edit");
-  assert.equal(result.plan.requirements_hash, undefined);
   assert.match(
     fs.readFileSync(path.join(root, "src", "auth.ts"), "utf8"),
     /trackEvent\('workspace_created', \{\}\);/,

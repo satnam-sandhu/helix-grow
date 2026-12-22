@@ -872,7 +872,6 @@ function planMetadataSummary(plan: InstrumentationPlan | null | undefined): Plan
 function cloudPlanUploadPlan(
   plan: InstrumentationPlan,
   recommended: string[],
-  options?: { omitRequirementsHash?: boolean },
 ): Record<string, unknown> {
   const propertyConcepts = (plan.propertyConcepts ?? []).map((row) => ({
     ...(typeof row.event === "string" && row.event.trim().length > 0
@@ -910,9 +909,7 @@ function cloudPlanUploadPlan(
     ...(plan.unmappedConcepts !== undefined
       ? { unmapped_concepts: plan.unmappedConcepts }
       : {}),
-    ...(plan.requirementsHash && !options?.omitRequirementsHash
-      ? { requirements_hash: plan.requirementsHash }
-      : {}),
+    ...(plan.requirementsHash ? { requirements_hash: plan.requirementsHash } : {}),
     ...(propertyConcepts.length > 0 ? { properties: propertyConcepts } : {}),
     ...(identityMap.length > 0 ? { identity_map: identityMap } : {}),
     ...(plan.funnelGaps !== undefined ? { funnelGaps: plan.funnelGaps } : {}),
@@ -4333,9 +4330,7 @@ async function cloudInit(
         playbook: meta.playbook,
         track: activeTrack,
         plan: {
-          ...cloudPlanUploadPlan(finalPlan, recommended, {
-            omitRequirementsHash: true,
-          }),
+          ...cloudPlanUploadPlan(finalPlan, recommended),
           ...meta,
         },
       };
@@ -4413,9 +4408,7 @@ async function cloudInit(
       playbook: meta.playbook,
       track: activeTrack,
       plan: {
-        ...cloudPlanUploadPlan(finalPlan, recommended, {
-          omitRequirementsHash: true,
-        }),
+        ...cloudPlanUploadPlan(finalPlan, recommended),
         ...meta,
       },
     };
