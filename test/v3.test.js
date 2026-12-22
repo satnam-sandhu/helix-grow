@@ -206,6 +206,63 @@ test("completePlan drops unsafe fallback task paths instead of failing validatio
   assert.equal(validation.ok, true, validation.errors.join("\n"));
 });
 
+test("completePlan normalizes event aliases and object hints from model drift", () => {
+  const plan = completePlan({
+    mode: "instrument",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Studio",
+    answers: {},
+    journey: { projects: [{ framework: "next", ends: { "/chat": [["/", "/chat"]] } }] },
+    planVersion: 3,
+    model: {
+      summary: "Instrument the core journey.",
+      ahaEnds: ["/chat"],
+      events: [
+        {
+          event: "opened_app",
+          origin: "new",
+          hints: { file: "src/App.tsx", line: 10, surface: "home" },
+        },
+        {
+          event: "saw_answer",
+          origin: "new",
+          hints: [{ file: "src/Chat.tsx", line: 20, surface: "chat" }],
+        },
+      ],
+      funnels: [
+        {
+          bucket: "activation",
+          name: "open_to_answer",
+          steps: [
+            { event: "opened_app", role: "entry" },
+            { event: "saw_answer", role: "aha" },
+          ],
+        },
+      ],
+      funnelGaps: [
+        { bucket: "acquisition", reason: "No separate entry event." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "insert_only",
+        edits: [],
+        fallbackTasks: [
+          { id: "app-fallback", prompt: "Track opened_app.", event: "opened_app", files: ["src/App.tsx"] },
+          { id: "chat-fallback", prompt: "Track saw_answer.", event: "saw_answer", files: ["src/Chat.tsx"] },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(plan.events.map((item) => item.name), ["opened_app", "saw_answer"]);
+  assert.deepEqual(plan.events[0].hints, [{ file: "src/App.tsx", line: 10, surface: "home" }]);
+  assert.equal(plan.events[0].route, "src/App.tsx");
+  assert.equal(plan.events[0].why, "Tracks opened_app.");
+  assert.equal(plan.funnels[0].label, "open_to_answer");
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, true, validation.errors.join("\n"));
+});
+
 test("v3 validation rejects >1 funnel per bucket, route placeholders, missing gaps, and missing migration coverage", () => {
   const inventory = buildExistingInventory({
     filesScanned: 1,

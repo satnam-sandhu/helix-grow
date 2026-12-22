@@ -592,9 +592,20 @@ function normalizeModelEvent(
 ): NonNullable<ModelPlan["events"]>[number] | null {
   if (!event || typeof event !== "object") return null;
   const row = event as Record<string, unknown>;
-  const name = nonEmptyString(row.name);
-  const hintFile = Array.isArray(row.hints)
-    ? row.hints
+  const name =
+    nonEmptyString(row.name) ||
+    nonEmptyString(row.event) ||
+    nonEmptyString(row.event_name);
+  const hints =
+    row.hints !== undefined
+      ? Array.isArray(row.hints)
+        ? row.hints
+        : row.hints && typeof row.hints === "object"
+          ? [row.hints]
+          : row.hints
+      : undefined;
+  const hintFile = Array.isArray(hints)
+    ? hints
         .map((hint) =>
           hint && typeof hint === "object"
             ? nonEmptyString((hint as Record<string, unknown>).file)
@@ -602,8 +613,8 @@ function normalizeModelEvent(
         )
         .find((file) => file.length > 0) ?? ""
     : "";
-  const route = nonEmptyString(row.route) || hintFile || name;
-  const why = nonEmptyString(row.why) || nonEmptyString(row.description);
+  const route =
+    nonEmptyString(row.route) || nonEmptyString(row.path) || hintFile || name;
   const concepts = Array.isArray(row.concepts) ? row.concepts : [];
   const concept =
     canonicalSemanticConcept(nonEmptyString(row.concept)) ||
@@ -613,6 +624,11 @@ function normalizeModelEvent(
       )
       .find((value): value is string => Boolean(value)) ||
     "";
+  const why =
+    nonEmptyString(row.why) ||
+    nonEmptyString(row.description) ||
+    nonEmptyString(row.reason) ||
+    (concept ? `Tracks ${concept}.` : name ? `Tracks ${name}.` : "");
   const entityTypes = Array.isArray(row.entityTypes) ? row.entityTypes : [];
   const entityType =
     nonEmptyString(row.entityType) ||
@@ -641,7 +657,7 @@ function normalizeModelEvent(
     ...(nonEmptyString(row.action) ? { action: nonEmptyString(row.action) } : {}),
     ...(concept && canonicalSemanticConcept(concept) ? { concept } : {}),
     ...(entityType && isSemanticEntityType(entityType) ? { entityType } : {}),
-    ...(row.hints !== undefined ? { hints: row.hints } : {}),
+    ...(hints !== undefined ? { hints } : {}),
     ...(row.evidence !== undefined ? { evidence: row.evidence } : {}),
   };
   return normalized;
