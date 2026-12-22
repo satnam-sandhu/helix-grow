@@ -44,6 +44,7 @@ import {
   readApprovedPlan,
   readModelPlan,
   recommendedAhas,
+  stripCliOwnedEdits,
   type InstrumentationPlan,
   type PlanCriticMeta,
   type PlanEvent,
@@ -63,7 +64,7 @@ import { writePlanEvidence } from "./plan-evidence.js";
 import { detectInstrumentation, describeInstrumentation } from "./instrumentation.js";
 import { missingPlanEvents } from "./event-coverage.js";
 import { partitionPlanEvents } from "./event-batches.js";
-import { applyPlanEdits, verifyMigrationInventory } from "./edit-apply.js";
+import { applyPlanEdits, isCliOwnedEditPath, verifyMigrationInventory } from "./edit-apply.js";
 import { buildExistingInventory } from "./plan-inventory.js";
 import { provisionCauldron, uploadFunnelsPlan, uploadJourney } from "./engine-sync.js";
 import { startLocalCaptureServer } from "./local-capture.js";
@@ -1568,9 +1569,22 @@ async function applyDeterministicPlan(input: {
     finalValidationScripts: limits.finalValidationScripts,
   });
   const before = snapshotSourceFiles(input.dir);
+  const cliOwnedEditIds = (implementation.edits ?? [])
+    .filter((edit) => isCliOwnedEditPath(edit.file))
+    .map((edit) => edit.id);
+  if (cliOwnedEditIds.length > 0) {
+    trace?.event("track_cli_owned_edits_skipped", { ids: cliOwnedEditIds });
+  }
+  const applicableImplementation = {
+    ...implementation,
+    edits: (implementation.edits ?? []).filter(
+      (edit) => !isCliOwnedEditPath(edit.file),
+    ),
+  };
+
   const editResult = applyPlanEdits({
     dir: input.dir,
-    implementation,
+    implementation: applicableImplementation,
     appliedEditIds: input.appliedEdits,
     trace,
     onApplied: (id) => input.onApplied?.([id]),
@@ -3965,8 +3979,11 @@ async function cloudInit(
             typeof raw.implementation === "object" &&
             !Array.isArray(raw.implementation)
               ? {
-                  implementation:
-                    raw.implementation as InstrumentationPlan["implementation"],
+                  implementation: stripCliOwnedEdits(
+                    raw.implementation as NonNullable<
+                      InstrumentationPlan["implementation"]
+                    >,
+                  ),
                 }
               : {}),
             ...(preloadedMigration ? { migration: preloadedMigration } : {}),

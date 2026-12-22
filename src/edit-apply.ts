@@ -24,6 +24,15 @@ export function isSafeEditPath(file: string): boolean {
   return !BANNED_EDIT_PATHS.some((pattern) => pattern.test(normalized));
 }
 
+/**
+ * Root dependency edits are owned by the CLI's deterministic SDK step
+ * (provider removal + helix-cauldron insertion). Plans from the model may still
+ * carry package.json edits whose anchors disappear once that step runs.
+ */
+export function isCliOwnedEditPath(file: string): boolean {
+  return file.replace(/\\/g, "/").trim() === "package.json";
+}
+
 function normalizeContent(text: string): { content: string; crlf: boolean } {
   if (text.includes("\r\n")) {
     return { content: text.replace(/\r\n/g, "\n"), crlf: true };

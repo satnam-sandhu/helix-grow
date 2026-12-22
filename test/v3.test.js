@@ -1089,7 +1089,14 @@ test("init --apply runs deterministic edits and engine sync without an OpenCode 
       projectId: "proj_1",
     }),
   );
-  write(root, "package.json", JSON.stringify({ name: "app" }));
+  write(
+    root,
+    "package.json",
+    JSON.stringify({
+      name: "app",
+      dependencies: { "posthog-js": "^1.335.2" },
+    }),
+  );
   write(
     root,
     "src/analytics.ts",
@@ -1177,9 +1184,32 @@ test("init --apply runs deterministic edits and engine sync without an OpenCode 
             text: "trackEvent('auth_login_started', { surface: 'auth' });",
             kind: "new_event",
           },
+          {
+            id: "package-remove-posthog",
+            file: "package.json",
+            lineHint: 4,
+            anchor: '    "posthog-js": "^1.335.2",',
+            op: "remove",
+            text: "",
+            kind: "config",
+          },
         ],
       },
     },
+  });
+  assert.equal(
+    plan.implementation.edits.some((edit) => edit.file === "package.json"),
+    false,
+  );
+  // Simulate a previously uploaded plan that still carries a package.json edit.
+  plan.implementation.edits.push({
+    id: "package-remove-posthog",
+    file: "package.json",
+    lineHint: 4,
+    anchor: '    "posthog-js": "^1.335.2",',
+    op: "remove",
+    text: "",
+    kind: "config",
   });
   writePlan(root, plan);
   write(
@@ -1279,4 +1309,7 @@ test("init --apply runs deterministic edits and engine sync without an OpenCode 
   ]);
   assert.equal(runRecord.trackedEvents.includes("auth_login_started"), true);
   assert.equal(runRecord.validatedEvents.includes("auth_login_completed"), true);
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.equal(pkg.dependencies["posthog-js"], undefined);
+  assert.ok(pkg.dependencies["helix-cauldron"]);
 });

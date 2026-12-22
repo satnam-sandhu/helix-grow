@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { isSafeEditPath } from "./edit-apply.js";
+import { isCliOwnedEditPath, isSafeEditPath } from "./edit-apply.js";
 import { ensureHelixGitignored } from "./gitignore.js";
 import {
   formatRepoEvidence,
@@ -293,6 +293,14 @@ export type ImplementationPlan = {
   edits: PlanEdit[];
   fallbackTasks?: FallbackTask[];
 };
+
+/** Drop model-authored package.json edits; the CLI SDK step owns dependencies. */
+export function stripCliOwnedEdits(implementation: ImplementationPlan): ImplementationPlan {
+  return {
+    ...implementation,
+    edits: (implementation.edits ?? []).filter((edit) => !isCliOwnedEditPath(edit.file)),
+  };
+}
 
 export type ExistingInstrumentation = {
   providers: { id: string; name: string; evidence: string[] }[];
@@ -1451,6 +1459,7 @@ function parseImplementation(value: unknown): ImplementationPlan | undefined {
         : 1;
     if (!id || !file || !anchor || !op || ids.has(id)) continue;
     if (op !== "remove" && !text) continue;
+    if (isCliOwnedEditPath(file)) continue;
     ids.add(id);
     const edit: PlanEdit = {
       id,
