@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { run } from "../dist/cli.js";
-import { launchOpenCode, opencodeConfig, captureSpawn } from "../dist/init.js";
+import { installerCandidates, launchOpenCode, opencodeConfig, captureSpawn } from "../dist/init.js";
 import { planHashForBody, writePlan } from "../dist/plan.js";
 
 function approve(question) {
@@ -5857,4 +5857,39 @@ test("init --cloud result includes plan metadata and track summary", async () =>
   assert.equal(emitted.implementation.track.ok, true);
   const combined = `${io.out.join("")}\n${fs.readFileSync(resultFile, "utf8")}`;
   assert.doesNotMatch(combined, /hx_live_testkey|hx_run_init/);
+});
+
+
+test("cloud lockfile-only installers do not download or link dependency trees", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-lockfile-only-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", packageManager: "yarn@4.12.0" }),
+  );
+  fs.writeFileSync(path.join(root, "yarn.lock"), "# yarn lockfile v1\n");
+  fs.writeFileSync(path.join(root, ".yarnrc.yml"), "nodeLinker: node-modules\n");
+  assert.deepEqual(installerCandidates(root, { lockfileOnly: true })[0], {
+    command: "yarn",
+    args: ["install", "--mode=update-lockfile"],
+    env: { YARN_ENABLE_SCRIPTS: "false" },
+  });
+
+  const npmRoot = fs.mkdtempSync(path.join(os.tmpdir(), "grow-lockfile-only-npm-"));
+  fs.writeFileSync(path.join(npmRoot, "package.json"), JSON.stringify({ name: "app" }));
+  assert.deepEqual(installerCandidates(npmRoot, { lockfileOnly: true })[0].args, [
+    "install",
+    "--package-lock-only",
+    "--no-audit",
+    "--no-fund",
+    "--ignore-scripts",
+  ]);
+
+  const pnpmRoot = fs.mkdtempSync(path.join(os.tmpdir(), "grow-lockfile-only-pnpm-"));
+  fs.writeFileSync(path.join(pnpmRoot, "package.json"), JSON.stringify({ name: "app" }));
+  fs.writeFileSync(path.join(pnpmRoot, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+  assert.deepEqual(installerCandidates(pnpmRoot, { lockfileOnly: true })[0].args, [
+    "install",
+    "--ignore-scripts",
+    "--lockfile-only",
+  ]);
 });

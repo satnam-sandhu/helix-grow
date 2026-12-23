@@ -3852,7 +3852,7 @@ const CLOUD_INIT_STEPS = [
   { id: "map", label: "Mapping routes" },
   { id: "plan", label: "Drafting the plan" },
   { id: "sdk", label: "Adding the SDK" },
-  { id: "install", label: "Installing" },
+  { id: "install", label: "Updating lockfile" },
   { id: "track", label: "Instrumenting" },
   { id: "commit", label: "Committing" },
   { id: "report", label: "Pushing" },
@@ -3876,6 +3876,14 @@ async function cloudInit(
   env: NodeJS.ProcessEnv,
   options: RunOptions,
 ): Promise<number> {
+  // Cloud instrumentation never runs the app, so it must not download the
+  // repository's whole dependency tree. The lockfile-only install registers the
+  // SDK package without node_modules, and repo validation scripts stay off.
+  env = {
+    ...env,
+    GROW_TRACK_BATCH_SCRIPTS: env.GROW_TRACK_BATCH_SCRIPTS ?? "",
+    GROW_TRACK_FINAL_SCRIPTS: env.GROW_TRACK_FINAL_SCRIPTS ?? "",
+  };
   const projectId = requiredEnv(env, "HELIX_PROJECT_ID");
   const gatewayToken = requiredEnv(env, "HELIX_GATEWAY_TOKEN");
   const cauldronKey = requiredEnv(env, "HELIX_CAULDRON_KEY");
@@ -4430,18 +4438,18 @@ async function cloudInit(
     view.done("sdk", frameworkName(framework));
 
     view.start("install");
-    const install = await selectInstaller(dir, lookup);
+    const install = await selectInstaller(dir, lookup, { lockfileOnly: true });
     const installed = await spawnCommand(install.command, install.args, {
       cwd: dir,
       env: install.env ? { ...env, ...install.env } : env,
     });
     if (installed.code !== 0) {
       throw new LoggedError(
-        `${install.command} install failed before OpenCode could instrument.`,
+        `${install.command} lockfile update failed before OpenCode could instrument.`,
         toolLog(installed),
       );
     }
-    view.done("install", install.command);
+    view.done("install", `${install.command} lockfile`);
 
     view.start("track");
     if (finalPlan.planVersion === 3 && finalPlan.implementation !== undefined) {
@@ -4907,8 +4915,9 @@ function publicUser(me: WhoAmI): { id: string; email: string; displayName: strin
 async function selectInstaller(
   dir: string,
   lookup: (name: string) => Promise<string | null>,
+  opts?: { lockfileOnly?: boolean },
 ): Promise<InstallCommand> {
-  const candidates = installerCandidates(dir);
+  const candidates = installerCandidates(dir, opts);
   for (const candidate of candidates) {
     if (await lookup(candidate.command)) return candidate;
   }

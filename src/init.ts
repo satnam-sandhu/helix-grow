@@ -126,6 +126,8 @@ export type EnvNames = { key: string; host: string };
 
 export type InstallCommand = { command: string; args: string[]; env?: Record<string, string> };
 
+export type InstallerOptions = { lockfileOnly?: boolean };
+
 export function detectFramework(pkg: Record<string, unknown> | null): string {
   const deps = {
     ...(objectField(pkg?.dependencies)),
@@ -151,36 +153,72 @@ export function envNames(framework: string): EnvNames {
   return { key: "CAULDRON_KEY", host: "CAULDRON_HOST" };
 }
 
-const NPM_INSTALL: InstallCommand = {
-  command: "npm",
-  args: ["install", "--no-audit", "--no-fund", "--ignore-scripts"],
-};
+function npmInstall(lockfileOnly = false): InstallCommand {
+  return {
+    command: "npm",
+    args: [
+      "install",
+      ...(lockfileOnly ? ["--package-lock-only"] : []),
+      "--no-audit",
+      "--no-fund",
+      "--ignore-scripts",
+    ],
+  };
+}
 
-export function installerCandidates(dir: string): InstallCommand[] {
+export function installerCandidates(
+  dir: string,
+  opts?: InstallerOptions,
+): InstallCommand[] {
   const has = (name: string) => fs.existsSync(path.join(dir, name));
+  const lockfileOnly = opts?.lockfileOnly === true;
   const found: InstallCommand[] = [];
   if (has("pnpm-lock.yaml") || has("pnpm-workspace.yaml")) {
-    found.push({ command: "pnpm", args: ["install", "--ignore-scripts"] });
+    found.push({
+      command: "pnpm",
+      args: [
+        "install",
+        "--ignore-scripts",
+        ...(lockfileOnly ? ["--lockfile-only"] : []),
+      ],
+    });
   }
   if (has("yarn.lock")) {
-    found.push(yarnInstall(dir));
+    found.push(yarnInstall(dir, lockfileOnly));
   }
   if (has("bun.lock") || has("bun.lockb")) {
-    found.push({ command: "bun", args: ["install", "--ignore-scripts"] });
+    found.push({
+      command: "bun",
+      args: [
+        "install",
+        "--ignore-scripts",
+        ...(lockfileOnly ? ["--lockfile-only"] : []),
+      ],
+    });
   }
   if (has("package-lock.json") || found.length === 0) {
-    found.push(NPM_INSTALL);
+    found.push(npmInstall(lockfileOnly));
   }
   return found;
 }
 
-export function detectInstaller(dir: string): InstallCommand {
-  return installerCandidates(dir)[0];
+export function detectInstaller(
+  dir: string,
+  opts?: InstallerOptions,
+): InstallCommand {
+  return installerCandidates(dir, opts)[0];
 }
 
-function yarnInstall(dir: string): InstallCommand {
+function yarnInstall(dir: string, lockfileOnly = false): InstallCommand {
   const major = yarnBerryMajor(dir);
   if (major !== null) {
+    if (lockfileOnly && major >= 4) {
+      return {
+        command: "yarn",
+        args: ["install", "--mode=update-lockfile"],
+        env: { YARN_ENABLE_SCRIPTS: "false" },
+      };
+    }
     return {
       command: "yarn",
       // Yarn 4 still runs the root workspace postinstall with
@@ -348,7 +386,7 @@ export function installBrief(input: {
 }): string {
   const names = envNames(input.framework);
   const spec = packageDependencySpec(input.sdkSpec?.trim() || SDK_SPEC);
-  const sdkSource = `package.json already depends on ${SDK_PACKAGE} at ${spec}, which is installed.`;
+  const sdkSource = `package.json already depends on ${SDK_PACKAGE} at ${spec}.`;
   const next =
     input.framework === "next"
       ? "This is a Next.js app. Add helix-cauldron to transpilePackages if the bundler will not compile the local package.\n"
