@@ -2557,7 +2557,7 @@ test("init uses npm when pnpm is missing and package-lock.json is present", asyn
   assert.deepEqual(npm.args, ["install", "--no-audit", "--no-fund", "--ignore-scripts"]);
 });
 
-test("init installs a Yarn 4 repository without ignore-scripts", async () => {
+test("init installs a Yarn 4 repository with skip-build instead of ignore-scripts", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-init-yarn4-"));
   const file = path.join(root, "grow.json");
   fs.writeFileSync(
@@ -2593,7 +2593,7 @@ test("init installs a Yarn 4 repository without ignore-scripts", async () => {
   });
   assert.equal(code, 0);
   const yarn = spawned.find((call) => call.command === "yarn");
-  assert.deepEqual(yarn.args, ["install"]);
+  assert.deepEqual(yarn.args, ["install", "--mode=skip-build"]);
   assert.equal(yarn.scripts, "false");
 });
 

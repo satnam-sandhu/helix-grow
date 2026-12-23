@@ -179,24 +179,52 @@ export function detectInstaller(dir: string): InstallCommand {
 }
 
 function yarnInstall(dir: string): InstallCommand {
-  if (yarnBerry(dir)) {
-    return { command: "yarn", args: ["install"], env: { YARN_ENABLE_SCRIPTS: "false" } };
+  const major = yarnBerryMajor(dir);
+  if (major !== null) {
+    return {
+      command: "yarn",
+      // Yarn 4 still runs the root workspace postinstall with
+      // YARN_ENABLE_SCRIPTS=false; --mode=skip-build is what actually honours
+      // the same no-scripts contract as npm --ignore-scripts.
+      args: major >= 4 ? ["install", "--mode=skip-build"] : ["install"],
+      env: { YARN_ENABLE_SCRIPTS: "false" },
+    };
   }
   return { command: "yarn", args: ["install", "--ignore-scripts"] };
 }
 
-function yarnBerry(dir: string): boolean {
-  if (fs.existsSync(path.join(dir, ".yarnrc.yml"))) return true;
-  const file = path.join(dir, "package.json");
-  if (!fs.existsSync(file)) return false;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(file, "utf8")) as { packageManager?: unknown };
-    const manager = typeof pkg.packageManager === "string" ? pkg.packageManager : "";
-    const major = /^yarn@(\d+)/.exec(manager);
-    return major ? Number(major[1]) >= 2 : false;
-  } catch {
-    return false;
+function yarnBerryMajor(dir: string): number | null {
+  if (!fs.existsSync(path.join(dir, ".yarnrc.yml"))) {
+    const file = path.join(dir, "package.json");
+    if (!fs.existsSync(file)) return null;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(file, "utf8")) as { packageManager?: unknown };
+      const manager = typeof pkg.packageManager === "string" ? pkg.packageManager : "";
+      const match = /^yarn@(\d+)/.exec(manager);
+      return match && Number(match[1]) >= 2 ? Number(match[1]) : null;
+    } catch {
+      return null;
+    }
   }
+  const packageFile = path.join(dir, "package.json");
+  try {
+    const pkg = JSON.parse(fs.readFileSync(packageFile, "utf8")) as { packageManager?: unknown };
+    const manager = typeof pkg.packageManager === "string" ? pkg.packageManager : "";
+    const match = /^yarn@(\d+)/.exec(manager);
+    if (match) return Number(match[1]);
+  } catch {
+    // Fall through to the pinned release filename.
+  }
+  const releases = path.join(dir, ".yarn", "releases");
+  try {
+    for (const name of fs.readdirSync(releases)) {
+      const match = /^yarn-(\d+)/.exec(name);
+      if (match) return Number(match[1]);
+    }
+  } catch {
+    // A Berry project without a pinned release is still version 2+.
+  }
+  return 4;
 }
 
 export type OpenCodeLaunch = {
