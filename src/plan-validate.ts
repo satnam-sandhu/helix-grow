@@ -270,9 +270,19 @@ export function validatePlan(
           .map((event) => (typeof event.name === "string" ? event.name.trim() : ""))
           .filter((name) => name.length > 0)
       : [];
+    const implementationEventNames = new Set(eventNames);
+    if (isRecord(plan.migration) && Array.isArray(plan.migration.eventMap)) {
+      for (const item of plan.migration.eventMap) {
+        if (!isRecord(item)) continue;
+        for (const key of ["from", "to"] as const) {
+          const name = typeof item[key] === "string" ? item[key].trim() : "";
+          if (name) implementationEventNames.add(name);
+        }
+      }
+    }
     validateImplementation(
       plan.implementation,
-      eventNames,
+      implementationEventNames,
       newEventNames,
       options.dir,
       errors,
@@ -759,7 +769,7 @@ function validateImplementation(
       } else {
         const eventName = raw.event.trim();
         if (!eventNames.has(eventName)) {
-          errors.push(`${where}.event "${eventName}" is not in plan.events.`);
+          errors.push(`${where}.event "${eventName}" is not in plan.events or migration.eventMap.`);
         } else {
           editedEvents.add(eventName);
         }
@@ -807,7 +817,7 @@ function validateImplementation(
           } else {
             const eventName = raw.event.trim();
             if (!eventNames.has(eventName)) {
-              errors.push(`${where}.event "${eventName}" is not in plan.events.`);
+              errors.push(`${where}.event "${eventName}" is not in plan.events or migration.eventMap.`);
             } else {
               fallbackEvents.add(eventName);
             }

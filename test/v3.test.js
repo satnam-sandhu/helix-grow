@@ -145,6 +145,60 @@ test("v3 plan uses existing names first, auto-completes migration inventory, and
   assert.equal("funnelGaps" in upload, false);
 });
 
+test("v3 migrate implementation may reference migration.eventMap events outside plan.events", () => {
+  const inventory = buildExistingInventory({
+    filesScanned: 2,
+    routes: ["/", "/auth"],
+    surfaces: [],
+    existingCalls: [
+      { name: "page_viewed", file: "src/a.ts", line: 1, kind: "trackEvent" },
+      { name: "signup_completed", file: "src/b.ts", line: 2, kind: "trackEvent" },
+      { name: "legacy_click", file: "src/c.ts", line: 3, kind: "trackEvent" },
+    ],
+  });
+  const plan = completePlan({
+    mode: "migrate",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [{ framework: "next", ends: { "/auth": [["/", "/auth"]] } }] },
+    existing: { providers: [{ id: "posthog", name: "PostHog", evidence: [] }], cauldron: false },
+    existingInventory: inventory,
+    existingEventNames: inventory.eventNames,
+    planVersion: 3,
+    model: {
+      summary: "Migrate PostHog and preserve extra existing events through migration.eventMap.",
+      ahaEnds: ["/auth"],
+      events: [
+        event("page_viewed", "/", "Existing visit event.", { origin: "existing" }),
+        event("signup_completed", "/auth", "Existing signup event.", { origin: "existing" }),
+      ],
+      funnels: [funnel("acquisition", "page_viewed", "signup_completed")],
+      funnelGaps: [
+        { bucket: "activation", reason: "No separate activation funnel." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "migrate_only",
+        edits: [
+          {
+            id: "legacy-click",
+            event: "legacy_click",
+            file: "src/c.ts",
+            lineHint: 3,
+            anchor: "trackEvent('legacy_click')",
+            op: "remove",
+            kind: "migration",
+          },
+        ],
+      },
+    },
+  });
+  const validation = validatePlan(plan, { existingEventNames: inventory.eventNames });
+  assert.equal(validation.ok, true, validation.errors.join("\n"));
+});
+
 test("completePlan drops unsafe fallback task paths instead of failing validation", () => {
   const plan = completePlan({
     mode: "instrument",
