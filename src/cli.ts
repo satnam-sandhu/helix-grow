@@ -4753,8 +4753,17 @@ async function commitOnBranch(input: {
   }
 
   const commitArgs = input.disableSigning
-    ? ["-c", "commit.gpgsign=false", "commit", "-m", input.subject, "-m", input.body]
-    : ["commit", "-m", input.subject, "-m", input.body];
+    ? [
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        input.subject,
+        "-m",
+        input.body,
+        "--no-verify",
+      ]
+    : ["commit", "-m", input.subject, "-m", input.body, "--no-verify"];
   const committed = await gitRun(input.spawnCommand, input.dir, input.env, commitArgs);
   if (committed.code !== 0) {
     throw new LoggedError("Could not commit the change.", toolLog(committed));
