@@ -3568,32 +3568,40 @@ async function experimentCloud(
     view.skip("sdk", "Using the existing SDK");
     view.skip("install", "Using the installed SDK");
 
-    view.start("plan");
-    const planResult = await launchOpenCode({
-      cwd: dir,
-      env,
-      model: launch.model,
-      providers: launch.providers,
-      apiKeyEnv: launch.apiKeyEnv,
-      clearEnv: launch.clearEnv,
-      modelPricing: launch.modelPricing,
-      token: gatewayToken,
-      stage: "plan",
-      planFile,
-      prompt: experimentPlanBrief({ card, journey: journey.brief, planFile }),
-      trace: options.trace,
-      traceLabel: "experiment-plan",
-      traceContext: { phase: "experiment", stage: "plan", experimentId: card.experimentId },
-      spawnCommand,
-    });
-    if (planResult.code !== 0) {
-      throw new LoggedError(`OpenCode exited ${planResult.code}.`, toolLog(planResult));
+    let plan: ExperimentPlan | null = card.plan;
+    if (plan) {
+      view.skip("plan", "Using stored plan");
+    } else {
+      view.start("plan");
+      const planResult = await launchOpenCode({
+        cwd: dir,
+        env,
+        model: launch.model,
+        providers: launch.providers,
+        apiKeyEnv: launch.apiKeyEnv,
+        clearEnv: launch.clearEnv,
+        modelPricing: launch.modelPricing,
+        token: gatewayToken,
+        stage: "plan",
+        planFile,
+        prompt: experimentPlanBrief({ card, journey: journey.brief, planFile }),
+        trace: options.trace,
+        traceLabel: "experiment-plan",
+        traceContext: { phase: "experiment", stage: "plan", experimentId: card.experimentId },
+        spawnCommand,
+      });
+      if (planResult.code !== 0) {
+        throw new LoggedError(`OpenCode exited ${planResult.code}.`, toolLog(planResult));
+      }
+      if (!fs.existsSync(planPath)) {
+        throw new LoggedError("OpenCode did not write an experiment plan.", toolLog(planResult));
+      }
+      plan = readExperimentPlan(fs.readFileSync(planPath, "utf8"));
+      view.done("plan");
     }
-    if (!fs.existsSync(planPath)) {
-      throw new LoggedError("OpenCode did not write an experiment plan.", toolLog(planResult));
+    if (!plan) {
+      throw new LoggedError("The experiment plan is missing.");
     }
-    const plan = readExperimentPlan(fs.readFileSync(planPath, "utf8"));
-    view.done("plan");
 
     view.start("implement");
     const trackResult = await launchOpenCode({

@@ -6,6 +6,15 @@ export type ExperimentImplementation = {
   updatedAt: string | null;
 };
 
+export type StoredExperimentPlan = {
+  summary: string;
+  venue: string;
+  exposure: string;
+  metric: string;
+  change: string;
+  files: string[];
+};
+
 export type ExperimentCard = {
   id: string | null;
   intId: number;
@@ -25,6 +34,7 @@ export type ExperimentCard = {
   expect: "up" | "down" | null;
   readout: string;
   hold: string | null;
+  plan: StoredExperimentPlan | null;
   implementation: ExperimentImplementation | null;
 };
 
@@ -119,8 +129,27 @@ function parseCard(value: unknown): ExperimentCard {
     expect: expect === "up" || expect === "down" ? expect : null,
     readout: text(card.readout),
     hold: typeof card.hold === "string" && card.hold.trim() ? card.hold.trim() : null,
+    plan: parseStoredPlan(card.plan),
     implementation: parseImplementation(card.implementation),
   };
+}
+
+function parseStoredPlan(value: unknown): StoredExperimentPlan | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const summary = text(raw.summary);
+  const venue = text(raw.venue);
+  const exposure = text(raw.exposure);
+  const metric = text(raw.metric);
+  const change = text(raw.change);
+  if (!summary || !venue || !exposure || !metric || !change) return null;
+  const files = Array.isArray(raw.files)
+    ? raw.files
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : [];
+  return { summary, venue, exposure, metric, change, files };
 }
 
 function parseImplementation(value: unknown): ExperimentImplementation | null {
