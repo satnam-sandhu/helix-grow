@@ -3336,8 +3336,11 @@ async function experimentImplement(
     view.skip("install", "Already installed");
   }
 
-  let plan: ExperimentPlan | null = null;
-  if (completed.has("plan")) {
+  let plan: ExperimentPlan | null = card.plan;
+  if (plan) {
+    view.skip("plan", completed.has("plan") ? "Already drafted" : "Using stored plan");
+    remember("plan");
+  } else if (completed.has("plan")) {
     try {
       plan = readExperimentPlan(fs.readFileSync(planPath, "utf8"));
       view.skip("plan", "Already drafted");

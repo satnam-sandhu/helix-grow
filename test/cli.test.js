@@ -4377,6 +4377,73 @@ test("exp cloud implements a card from the sandbox and writes result.json", asyn
   );
 });
 
+test("exp cloud reuses a stored plan and skips the plan stage", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-stored-plan-"));
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "app", dependencies: { next: "15.0.0" } }),
+  );
+  const cardFile = path.join(root, "card.json");
+  fs.writeFileSync(
+    cardFile,
+    JSON.stringify(
+      experimentCards({
+        plan: {
+          summary: "Stored summary lifts workspace creation.",
+          venue: "/onboarding",
+          exposure: "app/onboarding/page.tsx",
+          metric: "app/api/workspaces/route.ts",
+          change: "Replace the intro with one field.",
+          files: ["app/onboarding/page.tsx"],
+        },
+      })[0],
+    ),
+  );
+  const resultFile = path.join(root, "result.json");
+  const prompts = [];
+  const spawnCommand = async (command, args, options) => {
+    if (command === "rhumb") return { code: 0, stdout: journeyStdout() };
+    if (command === "opencode") {
+      prompts.push(experimentPrompt(args));
+      return { code: 0, stdout: "OPENCODE TRACE hx_run_stored\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  const git = withGit(spawnCommand);
+  const io = capture();
+  const code = await run(
+    ["exp", "cloud", "--install-dir", root, "--json", "--branch", "helix/experiment-a1"],
+    {
+      io: io.io,
+      env: {
+        PATH: "/usr/bin",
+        HELIX_PROJECT_ID: "proj_1",
+        HELIX_CARD_FILE: cardFile,
+        HELIX_GATEWAY_TOKEN: "hx_run_stored",
+        HELIX_OPENCODE_LAUNCH: JSON.stringify({
+          token: "hx_run_stored",
+          model: "anthropic/claude-sonnet-4-6",
+          api_key_env: "ANTHROPIC_API_KEY",
+          clear_env: ["DEEPSEEK_API_KEY"],
+          opencode: gatewayToken().opencode,
+        }),
+        HELIX_RESULT_FILE: resultFile,
+      },
+      spawnCommand: git.spawn,
+      lookupBin: async (name) => (name === "opencode" ? "/usr/bin/opencode" : null),
+    },
+  );
+
+  assert.equal(code, 0, `${io.out.join("")}\n${io.err.join("")}`);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /^Implement experiment A1/);
+  assert.match(prompts[0], /Replace the intro with one field\./);
+  assert.match(prompts[0], /Venue: \/onboarding/);
+  const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+  assert.equal(result.status, "implemented");
+  assert.equal(result.summary, "Stored summary lifts workspace creation.");
+});
+
 test("exp fix applies gaps on a stacked branch and writes result.json", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-exp-fix-"));
   fs.writeFileSync(
