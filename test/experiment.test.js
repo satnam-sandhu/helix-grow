@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  codeFixImplementBrief,
   experimentImplementBrief,
   experimentPlanBrief,
   readExperimentPlan,
@@ -65,6 +66,28 @@ test("the implement prompt requires control and treatment and the metric event",
   assert.match(prompt, /process\.env\.CAULDRON_HOST/);
   assert.match(prompt, /FNV-1a/);
   assert.match(prompt, /Do not commit, push, or create a branch/);
+});
+
+test("the code-fix prompt requires Cauldron and forbids PostHog", () => {
+  const prompt = codeFixImplementBrief(
+    {
+      code: "F1",
+      event: "booking_confirmed",
+      title: "Add Helix Cauldron tracking for booking_confirmed",
+      files: ["apps/web/bookings.tsx"],
+    },
+    {
+      wrapper: "packages/lib/cauldron.ts",
+      importPath: "@calcom/lib/cauldron",
+      trackSymbol: "trackEvent",
+    },
+  );
+  assert.match(prompt, /Helix Cauldron is the only analytics SDK/);
+  assert.match(prompt, /import \{ trackEvent \} from "@calcom\/lib\/cauldron"/);
+  assert.match(prompt, /trackEvent\("booking_confirmed"/);
+  assert.match(prompt, /Never use PostHog/);
+  assert.match(prompt, /do not fall back to PostHog/);
+  assert.doesNotMatch(prompt, /existing analytics client/);
 });
 
 test("a fenced plan is read and every required field is checked", () => {

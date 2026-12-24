@@ -3753,7 +3753,11 @@ async function experimentCodeFixCloud(
       modelPricing: launch.modelPricing,
       token: gatewayToken,
       stage: "track",
-      prompt: codeFixImplementBrief(task),
+      prompt: codeFixImplementBrief(task, {
+        wrapper: env.HELIX_CAULDRON_WRAPPER,
+        importPath: env.HELIX_CAULDRON_IMPORT,
+        trackSymbol: env.HELIX_CAULDRON_TRACK_SYMBOL,
+      }),
       trace: options.trace,
       traceLabel: "code-fix-implement",
       traceContext: { phase: "code_fix", taskCode, event: task.event },
