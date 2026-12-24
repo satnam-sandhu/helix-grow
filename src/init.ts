@@ -11,6 +11,7 @@ import { parseModelPricing, pricingLabel, type ModelPricing } from "./model-cost
 import { createOpenCodeStream } from "./opencode-json.js";
 import { launchOpenCodeCommand } from "./opencode.js";
 import type { RunTrace } from "./trace.js";
+import { windowsSpawnInvocation } from "./win-spawn.js";
 
 export const SDK_PACKAGE = "helix-cauldron";
 export const SDK_VERSION = "0.1.0";
@@ -558,10 +559,12 @@ export async function captureSpawn(
   options: SpawnOptions,
 ): Promise<SpawnResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const invocation = windowsSpawnInvocation(command, args, options.env);
+    const child = spawn(invocation.command, invocation.args, {
       cwd: options.cwd,
       env: { ...options.env, PWD: options.cwd },
       stdio: ["ignore", "pipe", "pipe"],
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];

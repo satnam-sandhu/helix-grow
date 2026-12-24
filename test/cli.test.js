@@ -7,6 +7,7 @@ import test from "node:test";
 import { run } from "../dist/cli.js";
 import { installerCandidates, launchOpenCode, opencodeConfig, captureSpawn } from "../dist/init.js";
 import { planHashForBody, writePlan } from "../dist/plan.js";
+import { windowsSpawnInvocation } from "../dist/win-spawn.js";
 
 function approve(question) {
   if (question.startsWith("Select")) return Promise.resolve("1");
@@ -5892,4 +5893,54 @@ test("cloud lockfile-only installers do not download or link dependency trees", 
     "--ignore-scripts",
     "--lockfile-only",
   ]);
+});
+
+test("windows spawn runs npm.cmd through cmd.exe instead of failing ENOENT", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-win-npm-"));
+  const shim = path.join(dir, "npm.CMD");
+  fs.writeFileSync(shim, "@echo off\r\n");
+  const env = {
+    PATH: dir,
+    PATHEXT: ".CMD",
+    ComSpec: "C:\\Windows\\System32\\cmd.exe",
+  };
+  const plan = windowsSpawnInvocation(
+    "npm",
+    ["install", "--no-audit", "--no-fund", "--ignore-scripts"],
+    env,
+    "win32",
+  );
+  assert.equal(plan.command, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(plan.windowsVerbatimArguments, true);
+  assert.deepEqual(plan.args, [
+    "/d",
+    "/s",
+    "/c",
+    `"${shim} install --no-audit --no-fund --ignore-scripts"`,
+  ]);
+});
+
+test("windows spawn keeps real executables direct and leaves other platforms alone", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-win-exe-"));
+  const exe = path.join(dir, "git.EXE");
+  fs.writeFileSync(exe, "");
+  const env = { PATH: dir, PATHEXT: ".EXE;.CMD" };
+  const direct = windowsSpawnInvocation("git", ["status"], env, "win32");
+  assert.deepEqual(direct, { command: exe, args: ["status"] });
+
+  const posix = windowsSpawnInvocation("npm", ["install"], env, "linux");
+  assert.deepEqual(posix, { command: "npm", args: ["install"] });
+});
+
+test("windows spawn escapes batch arguments with spaces and quotes", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-win-args-"));
+  const shim = path.join(dir, "task.CMD");
+  fs.writeFileSync(shim, "");
+  const env = { PATH: dir, PATHEXT: ".CMD" };
+  const plan = windowsSpawnInvocation("task", ["hello world", "say \"hi\""], env, "win32");
+  assert.equal(plan.args[0], "/d");
+  assert.equal(plan.args[1], "/s");
+  assert.equal(plan.args[2], "/c");
+  assert.match(plan.args[3], /hello\^ world/);
+  assert.match(plan.args[3], /\\\^"/);
 });
