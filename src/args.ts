@@ -39,6 +39,7 @@ export type Parsed =
   | { kind: "exp-select"; id: string; flags: GlobalFlags }
   | { kind: "exp-implement"; id?: string; flags: GlobalFlags }
   | { kind: "exp-cloud"; flags: GlobalFlags }
+  | { kind: "exp-codefix"; flags: GlobalFlags }
   | { kind: "exp-fix"; flags: GlobalFlags }
   | { kind: "error"; message: string };
 
@@ -248,7 +249,12 @@ export function parseArgs(argv: string[]): Parsed {
     const implementing =
       cmd === "implement" ||
       (cmd === "init" && flags.cloud === true) ||
-      (cmd === "exp" && (sub === "implement" || sub === "cloud" || sub === "fix"));
+      (cmd === "exp" &&
+        (sub === "implement" ||
+          sub === "cloud" ||
+          sub === "codefix" ||
+          sub === "code-fix" ||
+          sub === "fix"));
     if (!implementing) {
       return {
         kind: "error",
@@ -311,6 +317,9 @@ export function parseArgs(argv: string[]): Parsed {
       if (sub === "select" && extra) return { kind: "exp-select", id: extra, flags };
       if (sub === "implement") return { kind: "exp-implement", id: extra, flags };
       if (sub === "cloud" && !extra) return { kind: "exp-cloud", flags };
+      if ((sub === "codefix" || sub === "code-fix") && !extra) {
+        return { kind: "exp-codefix", flags };
+      }
       if (sub === "fix" && !extra) return { kind: "exp-fix", flags };
       return {
         kind: "error",
