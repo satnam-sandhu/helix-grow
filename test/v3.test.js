@@ -732,6 +732,72 @@ test("edit applier resolves exact anchors, applies multiple edits, skips idempot
   );
 });
 
+test("validatePlan skips anchor checks for edits the checkpoint already applied", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-applied-anchor-"));
+  // The plan's edit removed the PostHog call, so its anchor no longer exists.
+  write(dir, "src/c.ts", "const kept = true;\n");
+  const inventory = buildExistingInventory({
+    filesScanned: 3,
+    routes: ["/", "/auth"],
+    surfaces: [],
+    existingCalls: [
+      { name: "page_viewed", file: "src/a.ts", line: 1, kind: "trackEvent" },
+      { name: "signup_completed", file: "src/b.ts", line: 2, kind: "trackEvent" },
+      { name: "legacy_click", file: "src/c.ts", line: 1, kind: "trackEvent" },
+    ],
+  });
+  const plan = completePlan({
+    mode: "migrate",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [{ framework: "next", ends: { "/auth": [["/", "/auth"]] } }] },
+    existing: { providers: [{ id: "posthog", name: "PostHog", evidence: [] }], cauldron: false },
+    existingInventory: inventory,
+    existingEventNames: inventory.eventNames,
+    planVersion: 3,
+    model: {
+      summary: "Migrate PostHog and remove legacy capture.",
+      ahaEnds: ["/auth"],
+      events: [
+        event("page_viewed", "/", "Existing visit event.", { origin: "existing" }),
+        event("signup_completed", "/auth", "Existing signup event.", { origin: "existing" }),
+      ],
+      funnels: [funnel("acquisition", "page_viewed", "signup_completed")],
+      funnelGaps: [
+        { bucket: "activation", reason: "No separate activation funnel." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "migrate_only",
+        edits: [
+          {
+            id: "legacy-click",
+            event: "legacy_click",
+            file: "src/c.ts",
+            lineHint: 1,
+            anchor: "trackEvent('legacy_click')",
+            op: "remove",
+            kind: "migration",
+          },
+        ],
+      },
+    },
+  });
+
+  const before = validatePlan(plan, { dir, existingEventNames: inventory.eventNames });
+  assert.equal(before.ok, false);
+  assert.ok(before.errors.some((error) => /anchor not found/.test(error)));
+
+  const after = validatePlan(plan, {
+    dir,
+    existingEventNames: inventory.eventNames,
+    appliedEditIds: ["legacy-click"],
+  });
+  assert.equal(after.ok, true, after.errors.join("\n"));
+});
+
 test("migration parity detects an existing event with no remaining emission path", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grow-parity-"));
   write(dir, "src/a.ts", "cauldron.track('kept', {});\n");

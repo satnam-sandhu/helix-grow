@@ -40,6 +40,8 @@ export function validatePlan(
     existingEventNames?: string[];
     requiredConcepts?: string[];
     requirementsHash?: string;
+    /** Edit ids already applied by the checkpoint; their anchors are gone from source. */
+    appliedEditIds?: readonly string[];
   } = {},
 ): PlanValidation {
   const errors: string[] = [];
@@ -286,6 +288,7 @@ export function validatePlan(
       newEventNames,
       options.dir,
       errors,
+      options.appliedEditIds,
     );
   }
 
@@ -701,7 +704,9 @@ function validateImplementation(
   newEventNames: readonly string[],
   dir: string | undefined,
   errors: string[],
+  appliedEditIds?: readonly string[],
 ): void {
+  const appliedEdits = new Set(appliedEditIds ?? []);
   if (value === undefined) return;
   if (!isRecord(value)) {
     errors.push("plan.implementation must be an object when present.");
@@ -775,7 +780,7 @@ function validateImplementation(
         }
       }
     }
-    if (dir && file && isSafeEditPath(file) && anchor.trim()) {
+    if (dir && file && isSafeEditPath(file) && anchor.trim() && !appliedEdits.has(id)) {
       const issue = validateEditAgainstDir(dir, raw as never);
       if (issue) errors.push(`${where}: ${issue}`);
     }

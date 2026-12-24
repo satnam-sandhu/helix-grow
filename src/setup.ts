@@ -188,10 +188,12 @@ export async function prepareSetup(input: {
         selected.project.id,
       );
       if (requirements) {
+        const checkpoint = readInstrumentation(dir, selected.project.id);
         const validation = validatePlan(saved, {
           dir,
           requiredConcepts: requiredEventConcepts(requirements),
           requirementsHash: requirements.requirements_hash,
+          appliedEditIds: checkpoint?.appliedEdits ?? [],
         });
         if (!validation.ok) {
           return stop(
@@ -796,7 +798,10 @@ function applyGateError(
   if (!plan.critic || plan.critic.passed !== true) {
     return "The approved plan has no passing critic score. Run grow init --plan-only to produce a reviewed plan.";
   }
-  const validation = validatePlan(plan, { dir });
+  const validation = validatePlan(plan, {
+    dir,
+    appliedEditIds: checkpoint?.appliedEdits ?? [],
+  });
   if (!validation.ok) {
     return `The approved plan is invalid: ${validation.errors.join("; ")}`;
   }

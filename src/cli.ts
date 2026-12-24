@@ -2167,7 +2167,7 @@ async function init(
       if (!plan.funnels || plan.funnels.length === 0) {
         throw new Error("The approved plan has no funnels.");
       }
-      const planValidation = validatePlan(plan, { dir });
+      const planValidation = validatePlan(plan, { dir, appliedEditIds: appliedEdits });
       if (!planValidation.ok) {
         throw new Error(`Plan validation failed: ${planValidation.errors.join("; ")}`);
       }
@@ -2590,6 +2590,7 @@ async function verifyEvents(io: IO, flags: GlobalFlags, options: RunOptions): Pr
   const validation = validatePlan(plan, {
     dir,
     existingEventNames,
+    appliedEditIds: readInstrumentation(dir, plan.projectId)?.appliedEdits ?? [],
   });
   for (const error of validation.errors) {
     planErrors.push(`Plan validation failed: ${error}`);
@@ -2903,11 +2904,13 @@ async function sync(
     view.start("funnels");
     try {
       const requirements = await fetchPlanRequirementsOptional(client, projectId);
+      const appliedEditIds = stored?.appliedEdits ?? [];
       if (requirements) {
         const validation = validatePlan(plan, {
           dir,
           requiredConcepts: requiredEventConcepts(requirements),
           requirementsHash: requirements.requirements_hash,
+          appliedEditIds,
         });
         if (!validation.ok) {
           throw new Error(
@@ -2915,7 +2918,7 @@ async function sync(
           );
         }
       }
-      const planValidation = validatePlan(plan, { dir });
+      const planValidation = validatePlan(plan, { dir, appliedEditIds });
       if (!planValidation.ok) {
         throw new Error(`Saved plan is invalid: ${planValidation.errors.join("; ")}`);
       }
