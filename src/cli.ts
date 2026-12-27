@@ -1807,6 +1807,7 @@ async function applyDeterministicPlan(input: {
           const missing = missingPlanEvents(
             input.dir,
             input.plan.events.filter((event) => event.name === task.event),
+            task.files,
           );
           if (missing.includes(task.event)) {
             lastError = `Fallback task ${task.id} did not add the approved event ${task.event}.`;
@@ -1892,7 +1893,11 @@ async function applyDeterministicPlan(input: {
       );
     }
   }
-  const initialMissing = missingPlanEvents(input.dir, input.plan.events);
+  const initialMissing = missingPlanEvents(
+    input.dir,
+    input.plan.events,
+    editResult.changedFiles,
+  );
   if (initialMissing.length > 0) {
     throw new LoggedError(
       `Deterministic edits did not cover approved events: ${initialMissing.join(", ")}.`,
@@ -1904,6 +1909,7 @@ async function applyDeterministicPlan(input: {
     spawnCommand: input.spawnCommand,
     events: input.plan.events,
     before,
+    knownChangedFiles: editResult.changedFiles,
     alreadyCovered: editResult.changedFiles.length === 0,
     scripts: limits.batchValidationScripts,
     onScriptRun: (run) => logScriptRun(trace, run, "deterministic"),

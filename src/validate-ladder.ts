@@ -383,6 +383,8 @@ export async function validateBatch(input: {
   events: readonly CoverageEvent[];
   before: SourceSnapshot;
   alreadyCovered?: boolean;
+  /** Files already known to be edited, even when the snapshot walk capped out. */
+  knownChangedFiles?: readonly string[];
   /** Repo-wide verification has no before/after edit window; skip that check. */
   skipChangedFileCheck?: boolean;
   /** Package scripts to run after coverage passes. Empty skips script execution. */
@@ -392,7 +394,14 @@ export async function validateBatch(input: {
   const startedAt = Date.now();
   const checks: ValidationCheckRecord[] = [];
   const after = snapshotSourceFiles(input.dir);
-  const changedFiles = changedSourceFiles(input.before, after);
+  const changedFiles = [
+    ...new Set([
+      ...changedSourceFiles(input.before, after),
+      ...(input.knownChangedFiles ?? []).filter((relative) =>
+        fs.existsSync(path.join(input.dir, relative)),
+      ),
+    ]),
+  ].sort();
   const finish = (
     ok: boolean,
     failures: ValidationFailure[],
@@ -426,7 +435,7 @@ export async function validateBatch(input: {
     return finish(false, syntax);
   }
   checks.push({ step: "syntax", ok: true, changedFiles });
-  const missing = missingPlanEvents(input.dir, input.events);
+  const missing = missingPlanEvents(input.dir, input.events, changedFiles);
   const wanted = [...new Set(input.events.map((event) => String(event?.name ?? "").trim()).filter(Boolean))];
   const missingSet = new Set(missing);
   const covered = wanted.filter((name) => !missingSet.has(name));

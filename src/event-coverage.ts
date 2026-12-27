@@ -57,6 +57,7 @@ function callPattern(callees: readonly string[]): RegExp {
 export function missingPlanEvents(
   dir: string,
   events: readonly CoverageEvent[],
+  extraFiles: readonly string[] = [],
 ): string[] {
   const wanted: string[] = [];
   const seen = new Set<string>();
@@ -69,7 +70,23 @@ export function missingPlanEvents(
   if (wanted.length === 0) return [];
   const wantedSet = new Set(wanted);
   const files: string[] = [];
-  walk(dir, files);
+  const seenFiles = new Set<string>();
+  // Always inspect the files just edited first: a huge monorepo can hit the
+  // walk cap before it ever reaches the package that was instrumented.
+  for (const rel of extraFiles) {
+    const full = path.isAbsolute(rel) ? rel : path.resolve(dir, rel);
+    if (seenFiles.has(full)) continue;
+    if (!SCAN_EXTENSIONS.has(path.extname(full).toLowerCase())) continue;
+    try {
+      const stat = fs.statSync(full);
+      if (!stat.isFile() || stat.size > MAX_BYTES) continue;
+    } catch {
+      continue; // removed file
+    }
+    seenFiles.add(full);
+    files.push(full);
+  }
+  walk(dir, files, seenFiles);
   const texts: string[] = [];
   for (const file of files) {
     const text = readText(file);
@@ -342,7 +359,7 @@ function stripComments(text: string): string {
   return out;
 }
 
-function walk(dir: string, files: string[]): void {
+function walk(dir: string, files: string[], seenFiles: Set<string> = new Set()): void {
   if (files.length >= MAX_FILES) return;
   let entries: fs.Dirent[];
   try {
@@ -356,13 +373,15 @@ function walk(dir: string, files: string[]): void {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
-      walk(full, files);
+      walk(full, files, seenFiles);
       continue;
     }
     if (!entry.isFile()) continue;
     if (!SCAN_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue;
     if (entry.name.endsWith(".d.ts")) continue;
     if (/\.(?:test|spec)\.[^.]+$/i.test(entry.name)) continue;
+    if (seenFiles.has(full)) continue;
+    seenFiles.add(full);
     files.push(full);
   }
 }

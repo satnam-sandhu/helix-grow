@@ -115,3 +115,17 @@ test("dedupes plan names and keeps plan order", () => {
     ["a", "c"],
   );
 });
+
+test("always inspects known changed files even when the repo walk skips or caps them", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "vendor"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "vendor/late.ts"),
+    "client.track('late_event', { surface: 'x' });\n",
+  );
+  assert.deepEqual(missingPlanEvents(root, [{ name: "late_event" }]), ["late_event"]);
+  assert.deepEqual(
+    missingPlanEvents(root, [{ name: "late_event" }], ["vendor/late.ts"]),
+    [],
+  );
+});
