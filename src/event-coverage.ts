@@ -98,8 +98,14 @@ export function missingPlanEvents(
   const found = new Set<string>();
   for (const text of texts) {
     // The trackPageView helper emits the canonical `$pageview` event, not a
-    // literal string at the call site.
-    if (wantedSet.has("$pageview") && /\btrackPageView\s*\(/.test(text)) {
+    // literal string at the call site. Some apps have their own pageview
+    // wrapper (for example `eventTracker(AnalyticsType['PAGEVIEW'], …)`).
+    if (
+      wantedSet.has("$pageview") &&
+      (/\btrackPageView\s*\(/.test(text) ||
+        /\bPAGEVIEW\b/.test(text) ||
+        /['"]PAGEVIEW['"]/.test(text))
+    ) {
       found.add("$pageview");
     }
     callRe.lastIndex = 0;

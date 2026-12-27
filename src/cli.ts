@@ -1893,10 +1893,14 @@ async function applyDeterministicPlan(input: {
       );
     }
   }
+  const hintFiles = (input.plan.events ?? []).flatMap((event) =>
+    (event.hints ?? []).map((hint) => hint.file),
+  );
+  const coverageFiles = [...editResult.changedFiles, ...hintFiles];
   const initialMissing = missingPlanEvents(
     input.dir,
     input.plan.events,
-    editResult.changedFiles,
+    coverageFiles,
   );
   if (initialMissing.length > 0) {
     throw new LoggedError(
@@ -1910,6 +1914,7 @@ async function applyDeterministicPlan(input: {
     events: input.plan.events,
     before,
     knownChangedFiles: editResult.changedFiles,
+    coverageFiles: hintFiles,
     alreadyCovered: editResult.changedFiles.length === 0,
     scripts: limits.batchValidationScripts,
     onScriptRun: (run) => logScriptRun(trace, run, "deterministic"),

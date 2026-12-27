@@ -129,3 +129,26 @@ test("always inspects known changed files even when the repo walk skips or caps 
     [],
   );
 });
+
+test("counts a custom PAGEVIEW analytics type as $pageview coverage", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "src/TrackPageViewEffect.tsx"),
+    "eventTracker(AnalyticsType['PAGEVIEW'], { properties: {} });\n",
+  );
+  assert.deepEqual(missingPlanEvents(root, [{ name: "$pageview" }]), []);
+});
+
+test("inspects plan hint files for coverage when they sit beyond the scan", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "vendor"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "vendor/page.ts"),
+    "eventTracker(AnalyticsType['PAGEVIEW'], {});\n",
+  );
+  assert.deepEqual(
+    missingPlanEvents(root, [{ name: "$pageview" }], ["vendor/page.ts"]),
+    [],
+  );
+});
