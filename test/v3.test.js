@@ -1433,3 +1433,75 @@ test("init --apply runs deterministic edits and engine sync without an OpenCode 
   assert.equal(pkg.dependencies["posthog-js"], undefined);
   assert.ok(pkg.dependencies["helix-cauldron"]);
 });
+
+test("v3 plan accepts a hinted $pageview existing event even when the scan missed it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-pageview-hint-"));
+  write(
+    root,
+    "src/TrackPageViewEffect.tsx",
+    "eventTracker(AnalyticsType['PAGEVIEW'], { properties: {} });\n",
+  );
+  const plan = completePlan({
+    mode: "instrument",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Twenty",
+    answers: {},
+    journey: {},
+    existingInventory: buildExistingInventory({
+      filesScanned: 1,
+      routes: [],
+      surfaces: [],
+      existingCalls: [],
+    }),
+    existingEventNames: [],
+    planVersion: 3,
+    critic: { score: 9, passed: true, findings: [] },
+    model: {
+      summary: "Track signup and reuse the existing pageview event.",
+      events: [
+        event("$pageview", "/", "Pageview already tracked by the app.", {
+          origin: "existing",
+          hints: [
+            {
+              file: "src/TrackPageViewEffect.tsx",
+              line: 1,
+              surface: "pageview",
+            },
+          ],
+        }),
+        event("signup_completed", "/signup", "Signup finishes.", { origin: "new" }),
+      ],
+      funnels: [funnel("acquisition", "$pageview", "signup_completed")],
+      funnelGaps: [
+        { bucket: "activation", reason: "No activation event." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "insert_only",
+        edits: [
+          {
+            id: "signup-completed",
+            event: "signup_completed",
+            file: "src/TrackPageViewEffect.tsx",
+            lineHint: 1,
+            anchor: "eventTracker(AnalyticsType['PAGEVIEW'], { properties: {} });",
+            op: "insert_after",
+            text: "eventTracker(AnalyticsType['TRACK'], { event: 'signup_completed' });",
+            kind: "new_event",
+          },
+        ],
+        fallbackTasks: [],
+      },
+    },
+  });
+  assert.equal(plan.events.find((item) => item.name === "$pageview").origin, "existing");
+  const ok = validatePlan(plan, { dir: root, existingEventNames: [] });
+  assert.equal(ok.ok, true, ok.errors.join("; "));
+  // Without pageview evidence the existing claim is still rejected.
+  const noHint = JSON.parse(JSON.stringify(plan));
+  noHint.events.find((item) => item.name === "$pageview").hints = [];
+  const bad = validatePlan(noHint, { dir: root, existingEventNames: [] });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((message) => message.includes('marked existing but "$pageview"')));
+});

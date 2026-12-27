@@ -136,7 +136,12 @@ export function validatePlan(
           Array.isArray(options.existingEventNames) &&
           !options.existingEventNames.map((item) => String(item).trim()).includes(name)
         ) {
-          errors.push(`${where} is marked existing but "${name}" is not in the repository instrumentation inventory.`);
+          const builtinPageview =
+            name === "$pageview" &&
+            hasPageviewHintEvidence(raw.hints, options.dir);
+          if (!builtinPageview) {
+            errors.push(`${where} is marked existing but "${name}" is not in the repository instrumentation inventory.`);
+          }
         }
       }
       if (raw.hints !== undefined) {
@@ -635,6 +640,25 @@ function validateIdentityMap(value: unknown, errors: string[]): void {
       seen.add(key);
     }
   });
+}
+
+const PAGEVIEW_HINT_RE = /trackPageView\s*\(|['"]PAGEVIEW['"]|\bPAGEVIEW\b|\$pageview/i;
+
+/** A custom pageview tracker justifies `$pageview` even when the scan missed it. */
+function hasPageviewHintEvidence(hints: unknown, dir: string | undefined): boolean {
+  if (!dir || !Array.isArray(hints)) return false;
+  for (const hint of hints) {
+    if (!isRecord(hint) || typeof hint.file !== "string" || !hint.file.trim()) continue;
+    const target = path.resolve(dir, hint.file);
+    try {
+      if (!fs.existsSync(target)) continue;
+      const text = fs.readFileSync(target, "utf8").slice(0, 400_000);
+      if (PAGEVIEW_HINT_RE.test(text)) return true;
+    } catch {
+      // Unreadable hint files simply provide no evidence.
+    }
+  }
+  return false;
 }
 
 function validateHints(

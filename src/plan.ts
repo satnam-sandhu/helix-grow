@@ -661,6 +661,9 @@ function normalizeModelEvent(
     ...(nonEmptyString(row.journey) || route
       ? { journey: nonEmptyString(row.journey) || route }
       : {}),
+    ...(row.origin === "existing" || row.origin === "new"
+      ? { origin: row.origin }
+      : {}),
     ...(outcome ? { outcome } : {}),
     ...(nonEmptyString(row.action) ? { action: nonEmptyString(row.action) } : {}),
     ...(concept && canonicalSemanticConcept(concept) ? { concept } : {}),
@@ -742,7 +745,15 @@ export function completePlan(input: {
   const events = v3
     ? baseEvents.map((event) => ({
         ...event,
-        origin: existingNames.has(event.name) ? ("existing" as const) : ("new" as const),
+        origin:
+          existingNames.has(event.name) ||
+          // `$pageview` is PostHog/Cauldron's built-in pageview event. A repo
+          // with a custom pageview tracker may not show up in the deterministic
+          // scan, so trust the model's existing claim; validation still checks
+          // the event hints point at real pageview code.
+          (event.name === "$pageview" && event.origin === "existing")
+            ? ("existing" as const)
+            : ("new" as const),
       }))
     : baseEvents;
   if (events.length === 0) {
