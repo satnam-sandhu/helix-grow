@@ -217,7 +217,12 @@ function yarnInstall(dir: string, lockfileOnly = false): InstallCommand {
       return {
         command: "yarn",
         args: ["install", "--mode=update-lockfile"],
-        env: { YARN_ENABLE_SCRIPTS: "false" },
+        // No link step means the repo's yarn.config.cjs cannot require its
+        // own devDependencies (for example @yarnpkg/types); skip constraints.
+        env: {
+          YARN_ENABLE_SCRIPTS: "false",
+          YARN_ENABLE_CONSTRAINTS_CHECKS: "false",
+        },
       };
     }
     return {

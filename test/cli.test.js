@@ -5939,7 +5939,10 @@ test("cloud lockfile-only installers do not download or link dependency trees", 
   assert.deepEqual(installerCandidates(root, { lockfileOnly: true })[0], {
     command: "yarn",
     args: ["install", "--mode=update-lockfile"],
-    env: { YARN_ENABLE_SCRIPTS: "false" },
+    env: {
+      YARN_ENABLE_SCRIPTS: "false",
+      YARN_ENABLE_CONSTRAINTS_CHECKS: "false",
+    },
   });
 
   const npmRoot = fs.mkdtempSync(path.join(os.tmpdir(), "grow-lockfile-only-npm-"));
