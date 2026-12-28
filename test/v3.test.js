@@ -864,6 +864,11 @@ test("v3 prompt asks for one funnel per bucket and existing-first edits; track p
     },
   });
   assert.match(prompt, /at most one core funnel per bucket/);
+  assert.match(prompt, /Map the primary journey through its real sequential milestones/);
+  assert.match(prompt, /Do not collapse a multi-stage flow into a 2-3 event summary/);
+  assert.match(prompt, /terminal aha event must be the actual end state/);
+  assert.match(prompt, /Place each event where its state actually becomes true/);
+  assert.match(prompt, /unresolved dynamic navigation\/redirect gaps/);
   assert.match(prompt, /Existing event names in the repository evidence.*home_viewed, aha_seen/);
   assert.match(prompt, /Add a new event only when a funnel step or required KPI concept has no existing event/);
   assert.match(prompt, /Never name an event after a route slug/);

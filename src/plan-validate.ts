@@ -1071,6 +1071,7 @@ export function criticBrief(plan: unknown, policy?: CriticPolicyInput | Policy):
     "You are a fresh critic reviewing an instrumentation plan before implementation.",
     `Score this plan from 1 to 10. A passing score is at least ${minScore}.`,
     "Judge it on clarity, executability, journey/event coverage, outcome tracking (attempt, success, and failure pairs), and architecture risk.",
+    "For v3 core plans, reject compressing a multi-stage onboarding or activation journey into a few coarse events when the plan evidence exposes real sequential milestones, and reject completion/success/opened events placed before the state actually becomes true (for example on an early button click or an intermediate step).",
     "Be strict but fair. Findings must be concrete and actionable. Do not rewrite the plan here.",
     "Return STRICT JSON only, with no prose and no Markdown fences, in exactly this shape:",
     '{"score":8,"passed":true,"findings":["..."],"revision_instructions":["..."]}',

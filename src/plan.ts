@@ -350,14 +350,18 @@ export function planBrief(input: PlanBriefInput): string {
   const posthogMigration = v3 && providers.some((provider) => provider.id === "posthog");
   const scope = v3
     ? [
-        "Scope is the small core measurement plan for three buckets: acquisition, activation, and monetization.",
+        "Scope is the core measurement plan for three buckets: acquisition, activation, and monetization.",
         "Use existing event names first. Build each core funnel from existing events whenever possible.",
         "Plan only funnel step events and events needed for required KPI concepts. Do not enumerate every route, minor settings, CRUD, or admin action.",
+        "Map the primary journey through its real sequential milestones from the route evidence and source. A multi-stage journey must include a separate event for each distinct user-visible stage between entry and the aha moment, up to 12 steps. Do not collapse a multi-stage flow into a 2-3 event summary or drop required sequential stages to keep the funnel short.",
+        "For the activation funnel, the terminal aha event must be the actual end state in the Product DNA (for example landing on the dashboard or first delivered value), not an earlier intermediate milestone. Do not mark an intermediate event as the aha just because its name sounds like completion.",
+        "Place each event where its state actually becomes true. For names ending in _completed, _opened, _started, or _ready, do not fire on a button click if the real success is confirmed after an async request; put the call at the success handler, state transition, or effect that observes the completed state. A flow-completion event fires at the final state, not when an earlier step finishes.",
+        "Each event's route and hints must point to the exact surface where it fires. Do not reuse one route for every event when different funnel steps fire at different routes or components; give each step its own route and source hint.",
         "Never name an event after a route slug (for example compose, evaluate, settings, new); routes are paths, not events.",
         "Decide which journey end is the aha moment from the Product DNA. The aha moment will not match a route letter for letter.",
         "Name every journey in the map and every journey in the source that the map missed, but only plan funnel steps and KPI events for the three core buckets.",
         "A journey is one inbound path to an end from the journey map.",
-        "Prefer a minimal activation funnel made of events that are guaranteed to occur in order for most users. Do not include optional UI paths or lifecycle events that fire on every app open unless they are the explicit funnel entry.",
+        "Prefer a focused activation funnel made of events that are guaranteed to occur in order for most users. Do not include optional UI paths or lifecycle events that fire on every app open unless they are the explicit funnel entry. Do not drop required sequential milestones just to shorten it.",
       ]
     : input.mode === "funnels-only"
       ? [
@@ -488,12 +492,15 @@ export function planBrief(input: PlanBriefInput): string {
     ...(v3
       ? [
           "implementation.fallbackTasks[].files may only list application source files. Never list package.json, lockfiles (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock, bun.lockb), .env files, or .helix paths; omit files when unsure.",
+          "Every funnel step event needs a real implementation.edits or fallbackTasks entry at the surface where the milestone fires. Do not place a success/completed event in an onClick handler before async success is confirmed; anchor it at the callback, state transition, or effect that runs after success.",
+          "If an event name implies completion but the repository only exposes an earlier surface, either add the correctly placed event at the real end state or use a precise intermediate name; never label an intermediate event as the flow's completed state.",
         ]
       : []),
     ...mode,
     ...outcomes,
     "The Rhumb map is a head start. Use the complete map and evidence file to cover its routes without re-reading every route file.",
     "Review the complete evidence for journeys the map does not contain, including journeys after the aha moment; inspect source only where the evidence lacks a specific surface or hint.",
+    "When the map is empty, Rhumb failed, or the map reports unresolved dynamic navigation/redirect gaps, read the route files and navigation calls in source to recover the real sequence before planning events and funnel steps.",
     "When the map is empty or Rhumb failed, read the source and name the real user actions.",
     ...scope,
     "Identify the value events first: the events that deliver the product's core value on their own, independent of other steps. A value event is the terminal step (role aha) of a funnel. Build each funnel outward from a value event, attaching the inbound path from the journey map as entry and connecting steps.",

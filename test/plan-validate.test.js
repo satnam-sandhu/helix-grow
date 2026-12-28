@@ -420,6 +420,8 @@ test("criticBrief asks for strict JSON and honors the policy gate", () => {
   assert.match(prompt, /at least 9/);
   assert.match(prompt, /clarity, executability, journey\/event coverage, outcome tracking/);
   assert.match(prompt, /architecture risk/);
+  assert.match(prompt, /compress.*multi-stage onboarding or activation journey/i);
+  assert.match(prompt, /completion\/success\/opened events placed before the state actually becomes true/i);
   assert.match(prompt, /STRICT JSON only/);
   assert.match(prompt, /"revision_instructions"/);
   assert.match(prompt, /Maximum revision passes: 2/);
