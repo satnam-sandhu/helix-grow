@@ -322,7 +322,7 @@ The CLI ships pointed at the deployed Helix, not at a laptop:
 | --- | --- | --- |
 | Engine API (every command) | `https://helix-engine.wekan.company` | `--api-url <url>`, then `HELIX_API_URL`, then a non-loopback `apiUrl` pinned in `~/.helix/grow.json` |
 | Cauldron ingest (the installed SDK) | `https://helix-cauldron-ingest.wekan.company` | `createClient({ key, host })`, then `CAULDRON_HOST` / `HELIX_CAULDRON_HOST` |
-| SDK dependency spec | `helix-cauldron@0.2.0` | `HELIX_CAULDRON_SDK_SPEC=helix-cauldron@<version>`, a tarball URL, or a `file:` path |
+| SDK dependency spec | `helix-cauldron@0.2.1` | `HELIX_CAULDRON_SDK_SPEC=helix-cauldron@<version>`, a tarball URL, or a `file:` path |
 | OpenCode binary | bundled `@opencode/cli` exact pin | `HELIX_OPENCODE_BIN=/path/to/opencode` |
 
 `grow init` writes the project's `CAULDRON_HOST` into `.env.local` with the key,

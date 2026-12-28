@@ -22,21 +22,21 @@ function repo(pkg = {}) {
 }
 
 test("the SDK spec is the pinned npm version unless the environment overrides it", () => {
-  assert.equal(sdkSpec({}), "helix-cauldron@0.2.0");
-  assert.equal(sdkSpec({ HELIX_CAULDRON_SDK_SPEC: "  " }), "helix-cauldron@0.2.0");
+  assert.equal(sdkSpec({}), "helix-cauldron@0.2.1");
+  assert.equal(sdkSpec({ HELIX_CAULDRON_SDK_SPEC: "  " }), "helix-cauldron@0.2.1");
   assert.equal(
-    sdkSpec({ HELIX_CAULDRON_SDK_SPEC: " helix-cauldron@0.2.0 " }),
-    "helix-cauldron@0.2.0",
+    sdkSpec({ HELIX_CAULDRON_SDK_SPEC: " helix-cauldron@0.2.1 " }),
+    "helix-cauldron@0.2.1",
   );
 });
 
 test("a pinned spec is what package.json records", () => {
   const dir = repo({ dependencies: { react: "^19" } });
-  assert.equal(writePackageDependency(dir, "helix-cauldron@0.2.0"), true);
+  assert.equal(writePackageDependency(dir, "helix-cauldron@0.2.1"), true);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-  assert.equal(saved.dependencies["helix-cauldron"], "0.2.0");
+  assert.equal(saved.dependencies["helix-cauldron"], "0.2.1");
   assert.equal(saved.dependencies.react, "^19");
-  assert.equal(sdkDeclared(dir, "helix-cauldron@0.2.0"), true);
+  assert.equal(sdkDeclared(dir, "helix-cauldron@0.2.1"), true);
   assert.equal(sdkDeclared(dir, "file:.helix/cauldron"), false);
 });
 
@@ -88,10 +88,10 @@ test("the monorepo web package gets the SDK dependency and the root package is u
   );
   const found = detectWebPackage(root);
   assert.equal(found.dir, dashboard);
-  assert.equal(writePackageDependency(found.dir, "helix-cauldron@0.2.0"), true);
+  assert.equal(writePackageDependency(found.dir, "helix-cauldron@0.2.1"), true);
   assert.equal(fs.readFileSync(rootPkg, "utf8"), before);
   const web = JSON.parse(fs.readFileSync(path.join(dashboard, "package.json"), "utf8"));
-  assert.equal(web.dependencies["helix-cauldron"], "0.2.0");
+  assert.equal(web.dependencies["helix-cauldron"], "0.2.1");
 });
 
 test("vite source reads the SDK env through import.meta.env", () => {

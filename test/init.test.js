@@ -54,7 +54,7 @@ test("install brief names the pinned npm package by default", () => {
     journey: "",
     events,
   });
-  assert.match(brief, /depends on helix-cauldron at 0\.2\.0/);
+  assert.match(brief, /depends on helix-cauldron at 0\.2\.1/);
   assert.doesNotMatch(brief, /already on disk/);
 });
 
@@ -64,9 +64,9 @@ test("install brief names the published spec when one is pinned", () => {
     ingestUrl: "https://cauldron.test",
     journey: "",
     events,
-    sdkSpec: "helix-cauldron@0.2.0",
+    sdkSpec: "helix-cauldron@0.2.1",
   });
-  assert.match(brief, /depends on helix-cauldron at 0\.2\.0/);
+  assert.match(brief, /depends on helix-cauldron at 0\.2\.1/);
   assert.doesNotMatch(brief, /already on disk/);
 });
 
@@ -154,7 +154,7 @@ test("migration install brief adds approved events that are not tracked yet", ()
         why: "Failure paired with upload_started.",
       },
     ],
-    sdkSpec: "helix-cauldron@0.2.0",
+    sdkSpec: "helix-cauldron@0.2.1",
   });
   assert.match(brief, /Add one createClient\(\)\.track call for every approved event in this list that the repository does not track yet/);
   assert.match(brief, /upload_failed/);
