@@ -20,7 +20,8 @@ test("install brief links a visit to the signed-in user", () => {
     journey: "",
     events,
   });
-  assert.match(brief, /createClient\(\)\.identify\(userId\)/);
+  assert.match(brief, /createClient\(\)\.identify\(userId, personProperties\)/);
+  assert.match(brief, /client\.reset\(\)/);
   assert.match(brief, /once per session/);
   assert.match(brief, /never pass an email/);
   assert.match(brief, /Do not call createClient a second time/);

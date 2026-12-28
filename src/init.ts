@@ -528,14 +528,14 @@ export function installBrief(input: {
     "Emit these calls once per user action, never in render or loops. Do not put failure events into funnels; funnels keep their approved steps.",
   ];
   const identity = [
-    "Link an anonymous visit to the person who signs in: call createClient().identify(userId) once per session where this app already knows the user — the sign-in callback, session provider, or the component that renders a signed-in session.",
-    "Identify on mount of an authenticated shell, not on every render, and not in a loop.",
-    "Use the user id the app already has. Do not invent an identifier, and never pass an email, phone number, display name, or any other personal field as the user id.",
+    "Link an anonymous visit to the person who signs in: call createClient().identify(userId, personProperties) once per session where this app already knows the user — the sign-in callback, session provider, or the component that renders a signed-in session. Put email, name, and phone in personProperties when the app has them; every later track and exposure carries that user id automatically.",
+    "Identify on mount of an authenticated shell, not on every render, and not in a loop. On sign-out or account switch call client.reset() so the next visitor starts a fresh anonymous id and user.",
+    "Use the user id the app already has for userId. Do not invent an identifier, and never pass an email, phone number, display name, or any other personal field as the user id — those belong in personProperties on identify.",
     input.framework === "next"
       ? "In Next.js, call identify from a client component after the session resolves."
       : "Call identify from the client, once the app has loaded and the session is known.",
     "Reuse the same client instance the track calls use. Do not call createClient a second time.",
-    "Event properties carry ids and product facts only — never an email, phone number, name, address, IP, or text a user typed into a field. The SDK drops those keys, but do not write them in the first place.",
+    "Track and exposure properties carry ids and product facts only — never an email, phone number, name, address, IP, or text a user typed into a field. The SDK drops those keys, but do not write them in the first place. Person profile fields belong in identify's personProperties.",
     "If this app has no sign-in, skip identify and leave the instrumentation anonymous.",
   ];
   const migration = migrate

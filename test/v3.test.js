@@ -874,7 +874,7 @@ test("v3 prompt asks for one funnel per bucket and existing-first edits; track p
   assert.match(prompt, /Never name an event after a route slug/);
   assert.match(prompt, /implementation\.edits/);
   assert.match(prompt, /import \{ createClient \} from "helix-cauldron"/);
-  assert.match(prompt, /NO default export and NO init, capture, group, register, reset, alias, or get_distinct_id/);
+  assert.match(prompt, /NO default export and NO init, capture, group, register, alias, or get_distinct_id/);
   assert.match(prompt, /Existing event inventory has exactly 2 valid event name/);
 
   const trackRules = opencodePermissions({

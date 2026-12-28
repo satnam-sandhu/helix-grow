@@ -899,7 +899,7 @@ function validateBehaviorReplacement(
   }
   if (/\.reset\s*\(/.test(anchorText)) {
     errors.push(
-      `${where}: reset must emit real code clearing 'cauldron_anonymous_id' instead of a comment.`,
+      `${where}: reset must emit real client.reset() code instead of a comment.`,
     );
   }
 }
@@ -918,12 +918,12 @@ function validateSdkEditText(
       `${where}: helix-cauldron has no default export; use import { createClient } from "helix-cauldron".`,
     );
   }
-  const badMethod = /\b(?:cauldron|client|sdk|analytics)\s*\.\s*(init|capture|group|register|reset|alias|get_distinct_id)\s*\(/.exec(
+  const badMethod = /\b(?:cauldron|client|sdk|analytics)\s*\.\s*(init|capture|group|register|alias|get_distinct_id)\s*\(/.exec(
     text,
   );
   if (badMethod) {
     errors.push(
-      `${where}: unsupported helix-cauldron API ".${badMethod[1]}(...)"; createClient supports only track, identify, exposure, and flush.`,
+      `${where}: unsupported helix-cauldron API ".${badMethod[1]}(...)"; createClient supports only track, identify, exposure, reset, and flush.`,
     );
   }
 }
