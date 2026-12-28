@@ -10,8 +10,8 @@ import { writeConfig, type GrowConfig } from "./config.js";
 import { detectInstrumentation, describeInstrumentation, type InstrumentationDetection } from "./instrumentation.js";
 import { buildExistingInventory } from "./plan-inventory.js";
 import {
-  detectFramework,
-  envNames,
+  detectWebPackage,
+  envReads,
   installRoot,
   launchOpenCode,
   readOpenCodeLaunch,
@@ -308,18 +308,8 @@ export async function prepareSetup(input: {
   try {
     const evidence = scanRepoEvidence(dir);
     const inventory = buildExistingInventory(evidence);
-    let framework = "node";
-    try {
-      framework = detectFramework(
-        JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as Record<
-          string,
-          unknown
-        >,
-      );
-    } catch {
-      framework = "node";
-    }
-    const sdkEnv = envNames(framework);
+    const framework = detectWebPackage(dir).framework;
+    const sdkEnv = envReads(framework);
     const evidenceFile = writePlanEvidence(dir, {
       evidence,
       journeyComplete: journey.completeBrief ?? journey.brief,

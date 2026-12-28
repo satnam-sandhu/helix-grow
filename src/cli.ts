@@ -105,7 +105,9 @@ import {
   coverageFixBrief,
   defaultSpawn,
   detectFramework,
+  detectWebPackage,
   envNames,
+  envReads,
   installerCandidates,
   installBrief,
   installRoot,
@@ -1685,6 +1687,7 @@ function fallbackTaskPrompt(
 
 async function applyDeterministicPlan(input: {
   dir: string;
+  packageDir?: string;
   env: NodeJS.ProcessEnv;
   plan: InstrumentationPlan;
   spawnCommand: SpawnCommand;
@@ -1700,6 +1703,7 @@ async function applyDeterministicPlan(input: {
   onValidated?: (names: string[]) => void;
 }): Promise<TrackSummary> {
   const trace = input.trace;
+  const packageDir = input.packageDir ?? input.dir;
   const implementation = input.plan.implementation;
   if (!implementation) {
     throw new LoggedError("The approved plan has no deterministic implementation.");
@@ -1841,14 +1845,14 @@ async function applyDeterministicPlan(input: {
     let framework = "node";
     try {
       const pkg = JSON.parse(
-        fs.readFileSync(path.join(input.dir, "package.json"), "utf8"),
+        fs.readFileSync(path.join(packageDir, "package.json"), "utf8"),
       ) as Record<string, unknown>;
       framework = detectFramework(pkg);
     } catch {
       framework = "node";
     }
     if (framework === "next") {
-      const nextConfig = ensureNextTranspilePackage(input.dir, "helix-cauldron");
+      const nextConfig = ensureNextTranspilePackage(packageDir, "helix-cauldron");
       if (nextConfig.changed) {
         trace?.event("next_transpile_updated", { file: nextConfig.file });
       }
@@ -1859,7 +1863,7 @@ async function applyDeterministicPlan(input: {
     (input.plan.migration?.providers ?? []).length > 0
   ) {
     const removedDependencies = removeOldProviderDependencies(
-      input.dir,
+      packageDir,
       input.plan.migration?.providers ?? [],
     );
     const clean = verifyProviderMigrationClean(
@@ -2080,11 +2084,10 @@ async function init(
   const completed = new Set<InstrumentStep>(prepared.completed);
   const lookup = options.lookupBin ?? whichBin;
   const spawnCommand: SpawnCommand = options.spawnCommand ?? defaultSpawn;
-  const pkgPath = path.join(dir, "package.json");
-  const pkg = fs.existsSync(pkgPath)
-    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
-    : null;
-  const framework = detectFramework(pkg);
+  const webPkg = detectWebPackage(dir);
+  const packageDir = webPkg.dir;
+  const framework = webPkg.framework;
+  const reads = envReads(framework);
   const trackedEvents = [...(prepared.trackedEvents ?? [])];
   const validatedEvents = [...(prepared.validatedEvents ?? [])];
   let opencodeSessionId = prepared.opencodeSessionId ?? null;
@@ -2228,7 +2231,7 @@ async function init(
 
   let ingestUrl = "";
   if (completed.has("analytics")) {
-    const savedHost = readIngestHost(dir, framework);
+    const savedHost = readIngestHost(packageDir, framework);
     if (savedHost && staleIngestHost(savedHost, apiUrl)) {
       // The key was minted by a local engine. A cloud run mints a new one
       // instead of shipping a host only this laptop can reach.
@@ -2247,7 +2250,7 @@ async function init(
       const secret = cauldron.secret;
       ingestUrl = resolveIngestHost(apiUrl, cauldron.ingestUrl);
       view.redact(secret);
-      writeProjectEnv(dir, secret, ingestUrl, envNames(framework));
+      writeProjectEnv(packageDir, secret, ingestUrl, envNames(framework));
     } catch (err) {
       return stop("analytics", err);
     }
@@ -2295,7 +2298,7 @@ async function init(
     let shouldInstall = true;
     const removedProviderDeps =
       plan.mode === "migrate"
-        ? removeOldProviderDependencies(dir, plan.migration?.providers ?? [])
+        ? removeOldProviderDependencies(packageDir, plan.migration?.providers ?? [])
         : [];
     if (completed.has("sdk")) {
       view.skip("sdk", "Already added");
@@ -2303,7 +2306,7 @@ async function init(
     } else {
       view.start("sdk");
       shouldInstall =
-        writePackageDependency(dir, spec) || removedProviderDeps.length > 0;
+        writePackageDependency(packageDir, spec) || removedProviderDeps.length > 0;
       remember("sdk");
       view.done("sdk", frameworkName(framework));
     }
@@ -2313,9 +2316,9 @@ async function init(
     } else if (shouldInstall) {
       stage = "install";
       view.start("install");
-      const install = await selectInstaller(dir, lookup);
+      const install = await selectInstaller(packageDir, lookup);
       const installed = await spawnCommand(install.command, install.args, {
-        cwd: dir,
+        cwd: packageDir,
         env: install.env ? { ...env, ...install.env } : env,
       });
       if (installed.code !== 0) {
@@ -2362,6 +2365,7 @@ async function init(
       }
       trackSummary = await applyDeterministicPlan({
         dir,
+        packageDir,
         env,
         plan,
         spawnCommand,
@@ -2369,7 +2373,7 @@ async function init(
         appliedFallbacks,
         ...(fallbackLaunch ? { launch: fallbackLaunch } : {}),
         ...(fallbackToken ? { token: fallbackToken } : {}),
-        sdkEnv: envNames(framework),
+        sdkEnv: reads,
         trace: options.trace,
         onApplied: (ids) => {
           for (const id of ids) {
@@ -4070,12 +4074,11 @@ async function cloudInit(
   const dir = installRoot(flags.installDir, process.cwd());
   const spawnCommand = options.spawnCommand ?? defaultSpawn;
   const lookup = options.lookupBin ?? whichBin;
-  const pkgPath = path.join(dir, "package.json");
-  const pkg = fs.existsSync(pkgPath)
-    ? (JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>)
-    : null;
-  const framework = detectFramework(pkg);
+  const webPkg = detectWebPackage(dir);
+  const packageDir = webPkg.dir;
+  const framework = webPkg.framework;
   const names = envNames(framework);
+  const reads = envReads(framework, names);
   const detection = detectInstrumentation(dir);
   const mode = detection.providers.length > 0 ? "migrate" : "instrument";
   const branch =
@@ -4493,7 +4496,7 @@ async function cloudInit(
           planVersion: 3,
           existingInventory: inventory,
           existingEventNames: inventory.eventNames,
-          sdkEnv: names,
+          sdkEnv: reads,
         }),
         trace: options.trace,
         traceLabel: "cloud-plan",
@@ -4597,20 +4600,20 @@ async function cloudInit(
     const spec = sdkSpec(env);
     view.start("sdk");
     if (finalPlan.mode === "migrate") {
-      removeOldProviderDependencies(dir, finalPlan.migration?.providers ?? []);
+      removeOldProviderDependencies(packageDir, finalPlan.migration?.providers ?? []);
     }
-    writePackageDependency(dir, spec);
+    writePackageDependency(packageDir, spec);
     if (noPush) {
-      writeCloudEnvExample(dir, names);
+      writeCloudEnvExample(packageDir, names);
     } else {
-      writeProjectEnv(dir, cauldronKey, ingestUrl, names);
+      writeProjectEnv(packageDir, cauldronKey, ingestUrl, names);
     }
     view.done("sdk", frameworkName(framework));
 
     view.start("install");
-    const install = await selectInstaller(dir, lookup, { lockfileOnly: true });
+    const install = await selectInstaller(packageDir, lookup, { lockfileOnly: true });
     const installed = await spawnCommand(install.command, install.args, {
-      cwd: dir,
+      cwd: packageDir,
       env: install.env ? { ...env, ...install.env } : env,
     });
     if (installed.code !== 0) {
@@ -4625,12 +4628,13 @@ async function cloudInit(
     if (finalPlan.planVersion === 3 && finalPlan.implementation !== undefined) {
       activeTrack = await applyDeterministicPlan({
         dir,
+        packageDir,
         env,
         plan: finalPlan,
         spawnCommand,
         ...(launch ? { launch } : {}),
         token: gatewayToken,
-        sdkEnv: names,
+        sdkEnv: reads,
         trace: options.trace,
       });
     } else {

@@ -1,4 +1,4 @@
-import type { EnvNames } from "./init.js";
+import type { EnvReads } from "./init.js";
 
 /**
  * Authoritative Helix Cauldron SDK surface used by the planner and bounded
@@ -6,7 +6,7 @@ import type { EnvNames } from "./init.js";
  */
 export const CAULDRON_SDK_IMPORT = 'import { createClient } from "helix-cauldron";';
 
-export function cauldronSdkApiLines(env?: EnvNames): string[] {
+export function cauldronSdkApiLines(env?: EnvReads): string[] {
   return [
     "Helix Cauldron SDK API (authoritative; use only this surface):",
     CAULDRON_SDK_IMPORT,
@@ -18,7 +18,7 @@ export function cauldronSdkApiLines(env?: EnvNames): string[] {
     "There is NO default export and NO init, capture, group, register, reset, alias, or get_distinct_id method.",
     ...(env
       ? [
-          `The CLI writes .env.local keys ${env.key} and ${env.host}; migrated code and capture-disabled checks must read process.env.${env.key} and process.env.${env.host}. Do not keep the old provider env vars as the source of truth.`,
+          `The CLI writes the SDK key and ingest host into .env.local; this app's code must read them as ${env.key} and ${env.host}. Do not keep the old provider env vars as the source of truth.`,
         ]
       : []),
     "Migration equivalents: posthog.init(...) -> createClient({ key, host }); posthog.capture(name, props) -> client.track(name, props); posthog.identify(userId, props) -> client.identify(userId, props); posthog.reset() -> emit real code clearing localStorage key 'cauldron_anonymous_id' in a try/catch (never a comment-only no-op); posthog.register(...) super properties are already merged into every event by the wrapper, so remove the register calls or merge them into the wrapper; posthog.group/alias have no SDK method, so preserve org_id in shared event properties or a small module-level org context merged by the wrapper instead of inventing client.group/alias or silently dropping it.",
