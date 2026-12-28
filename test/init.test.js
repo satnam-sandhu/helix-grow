@@ -54,7 +54,7 @@ test("install brief names the pinned npm package by default", () => {
     journey: "",
     events,
   });
-  assert.match(brief, /depends on helix-cauldron at 0\.1\.0/);
+  assert.match(brief, /depends on helix-cauldron at 0\.2\.0/);
   assert.doesNotMatch(brief, /already on disk/);
 });
 

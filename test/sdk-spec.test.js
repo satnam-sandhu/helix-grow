@@ -22,8 +22,8 @@ function repo(pkg = {}) {
 }
 
 test("the SDK spec is the pinned npm version unless the environment overrides it", () => {
-  assert.equal(sdkSpec({}), "helix-cauldron@0.1.0");
-  assert.equal(sdkSpec({ HELIX_CAULDRON_SDK_SPEC: "  " }), "helix-cauldron@0.1.0");
+  assert.equal(sdkSpec({}), "helix-cauldron@0.2.0");
+  assert.equal(sdkSpec({ HELIX_CAULDRON_SDK_SPEC: "  " }), "helix-cauldron@0.2.0");
   assert.equal(
     sdkSpec({ HELIX_CAULDRON_SDK_SPEC: " helix-cauldron@0.2.0 " }),
     "helix-cauldron@0.2.0",

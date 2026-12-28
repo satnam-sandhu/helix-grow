@@ -14,7 +14,7 @@ import type { RunTrace } from "./trace.js";
 import { windowsSpawnInvocation } from "./win-spawn.js";
 
 export const SDK_PACKAGE = "helix-cauldron";
-export const SDK_VERSION = "0.1.0";
+export const SDK_VERSION = "0.2.0";
 export const SDK_SPEC = `${SDK_PACKAGE}@${SDK_VERSION}`;
 export const SDK_SPEC_ENV = "HELIX_CAULDRON_SDK_SPEC";
 export const ENV_FILE = ".env.local";
