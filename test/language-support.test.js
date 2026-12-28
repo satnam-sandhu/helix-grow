@@ -44,6 +44,29 @@ test("allows TypeScript and mixed web repositories", () => {
   assert.equal(detectUnsupportedLanguage(root), null);
 });
 
+test("allows a mixed TS web app with a larger Python backend", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "dashboard/src"), { recursive: true });
+  fs.mkdirSync(path.join(root, "engine/app"), { recursive: true });
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "helix" }));
+  for (let i = 0; i < 6; i += 1) {
+    fs.writeFileSync(path.join(root, `dashboard/src/f${i}.tsx`), "export const x = 1;\n");
+  }
+  for (let i = 0; i < 7; i += 1) {
+    fs.writeFileSync(path.join(root, `engine/app/m${i}.py`), "x = 1\n");
+  }
+  assert.equal(detectUnsupportedLanguage(root), null);
+});
+
+test("still rejects a Python repository without a TS/JS web app", () => {
+  const root = temp();
+  fs.mkdirSync(path.join(root, "app"), { recursive: true });
+  for (let i = 0; i < 4; i += 1) {
+    fs.writeFileSync(path.join(root, `app/m${i}.py`), "x = 1\n");
+  }
+  assert.equal(detectUnsupportedLanguage(root), "Python");
+});
+
 test("allows an empty repository", () => {
   assert.equal(detectUnsupportedLanguage(temp()), null);
 });

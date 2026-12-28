@@ -128,7 +128,10 @@ export function detectUnsupportedLanguage(dir: string): string | null {
   if (counts.size === 0) return null;
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const [language, count] = ranked[0];
-  if (supported > 0 && supported >= count) return null;
+  // Allow mixed monorepos with a substantial TS/JS web app (e.g. a Helix-style
+  // dashboard plus a Python engine). Purely unsupported repos, or ones where
+  // the unsupported language is overwhelmingly dominant, still stop here.
+  if (supported > 0 && supported >= count * 0.5) return null;
   return language;
 }
 
