@@ -139,6 +139,7 @@ export function scanRepoEvidence(dir: string): RepoEvidence {
     CALL_RE.lastIndex = 0;
     let callMatch: RegExpExecArray | null;
     while ((callMatch = CALL_RE.exec(text)) !== null) {
+      if (insideStringLiteralOnLine(text, callMatch.index)) continue;
       const base = callMatch[2];
       const literal = callMatch[4];
       const identifier = callMatch[5];
@@ -322,6 +323,7 @@ function walk(dir: string, files: string[]): void {
     if (!SCAN_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue;
     if (entry.name.endsWith(".d.ts")) continue;
     if (/\.(?:test|spec)\.[^.]+$/i.test(entry.name)) continue;
+    if (/^(?:fixtures?|mocks?|stories)\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(entry.name)) continue;
     files.push(full);
   }
 }
@@ -379,6 +381,31 @@ function stripCommentsKeepLines(text: string): string {
     i += 1;
   }
   return out;
+}
+
+/**
+ * True when the position sits inside a quoted string on its line. Real calls
+ * like trackEvent('name') match at the callee before the quote; sample code
+ * embedded in fixture/text strings matches inside the outer quote.
+ */
+function insideStringLiteralOnLine(text: string, index: number): boolean {
+  const lineStart = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
+  let quote: string | null = null;
+  for (let i = lineStart; i < index; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    }
+  }
+  return quote !== null;
 }
 
 function lineStartOffsets(text: string): number[] {

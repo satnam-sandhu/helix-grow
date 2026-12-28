@@ -918,6 +918,15 @@ function validateSdkEditText(
       `${where}: helix-cauldron has no default export; use import { createClient } from "helix-cauldron".`,
     );
   }
+  const wrongSdkImport =
+    /import\s+(?:type\s+)?(?:\{[^}]*\bcreateClient\b[^}]*\}|createClient)\s*from\s*['"]([^'"]+)['"]/.exec(
+      text,
+    );
+  if (wrongSdkImport && wrongSdkImport[1] !== "helix-cauldron") {
+    errors.push(
+      `${where}: createClient must be imported from "helix-cauldron", not "${wrongSdkImport[1]}".`,
+    );
+  }
   const badMethod = /\b(?:cauldron|client|sdk|analytics)\s*\.\s*(init|capture|group|register|alias|get_distinct_id)\s*\(/.exec(
     text,
   );
@@ -939,7 +948,7 @@ function requireNonEmptyString(value: unknown, where: string, errors: string[]):
  *
  * Scoring when validation has no hard errors:
  * - Evidence/journey coverage: events should carry source hints (+route/why/journey
- *   are already hard requirements). No hints costs 2; fewer than half costs 1.
+ *   are already hard requirements). No hints costs 3; fewer than half costs 2.
  *   All events on one route with multiple events costs 1.
  * - Funnel quality: at least two funnels (-1 if fewer), at least one activation
  *   funnel (-1 if none), duplicate funnel definitions cost up to 2.
@@ -981,9 +990,9 @@ export function criticScorePlan(
     (event) => Array.isArray(event.hints) && event.hints.length > 0,
   ).length;
   if (withHints === 0) {
-    deduct(2, "No events include source evidence hints.");
+    deduct(3, "No events include source evidence hints.");
   } else if (withHints < Math.ceil(events.length / 2)) {
-    deduct(1, `Only ${withHints} of ${events.length} events include source evidence hints.`);
+    deduct(2, `Only ${withHints} of ${events.length} events include source evidence hints.`);
   }
   const routes = new Set(events.map((event) => event.route));
   if (events.length >= 2 && routes.size === 1) {

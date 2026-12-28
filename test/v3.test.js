@@ -58,6 +58,28 @@ function funnel(bucket, entry, aha, label = "Core journey") {
   };
 }
 
+test("inventory ignores code samples embedded in fixture files and text strings", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-inventory-fixtures-"));
+  write(
+    root,
+    "src/fixtures.ts",
+    "export const sample = \"posthog.capture('fixture_only')\";\n",
+  );
+  write(
+    root,
+    "src/Preview.tsx",
+    [
+      "export const Preview = () => {",
+      "  const text = \"Code check: posthog.capture('sample_only') was removed.\"",
+      "  return <p>{text}</p>",
+      "}",
+    ].join("\n"),
+  );
+  write(root, "src/real.ts", "trackEvent('real_event');\n");
+  const evidence = scanRepoEvidence(root);
+  assert.deepEqual(buildExistingInventory(evidence).eventNames, ["real_event"]);
+});
+
 test("inventory preserves every existing event and ignores local-variable capture noise", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "grow-inventory-"));
   write(
@@ -392,6 +414,57 @@ test("inventory expands simple template event names from repository constants", 
   const inventory = buildExistingInventory(scanRepoEvidence(root));
   assert.deepEqual(inventory.eventNames, ["creator_link_copied", "creator_link_shared"]);
   assert.equal(inventory.excluded.some((name) => name.includes("${")), false);
+});
+
+test("v3 validation rejects createClient imported from the wrong package", () => {
+  const plan = completePlan({
+    mode: "instrument",
+    planTier: "free",
+    projectId: "proj_1",
+    projectName: "Nitro Stack",
+    answers: {},
+    journey: { projects: [{ framework: "vite", ends: { "/a": [["/", "/a"]] } }] },
+    planVersion: 3,
+    model: {
+      summary: "Instrument one journey with a misplaced SDK import.",
+      events: [
+        event("opened_app", "/", "Open.", { origin: "new" }),
+        event("saw_answer", "/a", "Answer.", { origin: "new" }),
+      ],
+      funnels: [funnel("activation", "opened_app", "saw_answer")],
+      funnelGaps: [
+        { bucket: "acquisition", reason: "No entry event." },
+        { bucket: "monetization", reason: "No revenue event." },
+      ],
+      implementation: {
+        strategy: "insert_only",
+        edits: [],
+        fallbackTasks: [
+          { id: "opened", prompt: "Wire opened_app.", event: "opened_app", files: ["src/App.tsx"] },
+          { id: "answer", prompt: "Wire saw_answer.", event: "saw_answer", files: ["src/Chat.tsx"] },
+        ],
+      },
+    },
+  });
+  plan.implementation.edits = [
+    {
+      id: "bad-client-import",
+      event: "opened_app",
+      file: "src/client.ts",
+      anchor: "export const app = 1;",
+      op: "insert_after",
+      text: '\nimport { createClient } from "@helix/cauldron";\n',
+      kind: "sdk_wire",
+    },
+  ];
+  const validation = validatePlan(plan);
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) =>
+      /createClient must be imported from "helix-cauldron", not "@helix\/cauldron"/.test(error),
+    ),
+    validation.errors.join("\n"),
+  );
 });
 
 test("v3 validation rejects posthog-shaped helix-cauldron edits", () => {
@@ -868,7 +941,10 @@ test("v3 prompt asks for one funnel per bucket and existing-first edits; track p
   assert.match(prompt, /Do not collapse a multi-stage flow into a 2-3 event summary/);
   assert.match(prompt, /terminal aha event must be the actual end state/);
   assert.match(prompt, /Place each event where its state actually becomes true/);
+  assert.match(prompt, /non-empty hints array with at least one real source location/);
+  assert.match(prompt, /never import from @helix\/cauldron/);
   assert.match(prompt, /unresolved dynamic navigation\/redirect gaps/);
+  assert.match(prompt, /a generated report is report_ready, not onboarding_completed/);
   assert.match(prompt, /Existing event names in the repository evidence.*home_viewed, aha_seen/);
   assert.match(prompt, /Add a new event only when a funnel step or required KPI concept has no existing event/);
   assert.match(prompt, /Never name an event after a route slug/);

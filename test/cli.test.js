@@ -5526,7 +5526,7 @@ test("init --plan-only rejects a below-threshold plan with critic findings after
   assert.match(body.error, /No events include source evidence hints/);
   assert.equal(prompts.length, 2);
   assert.match(prompts[1], /Revision pass 1 of 1/);
-  assert.match(prompts[1], /Critic: -2: No events include source evidence hints\./);
+  assert.match(prompts[1], /Critic: -3: No events include source evidence hints\./);
   assert.equal(spawned.includes("npm"), false);
   assert.equal(fetchImpl.calls.some((href) => href.endsWith("/cauldron/stream")), false);
   assert.equal(fetchImpl.calls.some((href) => href.endsWith("/cauldron/keys")), false);
